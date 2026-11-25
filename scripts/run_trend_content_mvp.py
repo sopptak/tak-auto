@@ -177,7 +177,7 @@ def _parse_preview_backup(original: str) -> list[dict]:
     return previews
 
 
-def _read_preview_backup(path: Path) -> str:
+def _read_preview_backup(path: Path, *, validate_json: bool = True) -> str:
     with _JSON_REPLACE_LOCK, path.open("rb") as source:
         raw = source.read(_MAX_PREVIEW_BACKUP_BYTES + 1)
     if len(raw) > _MAX_PREVIEW_BACKUP_BYTES:
@@ -186,8 +186,35 @@ def _read_preview_backup(path: Path) -> str:
         original = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise ValueError("초안 백업 파일은 UTF-8이어야 합니다.") from None
-    _parse_preview_backup(original)
+    if validate_json:
+        _parse_preview_backup(original)
     return original
+
+
+def _encode_drafts(previews: list[dict]) -> str:
+    try:
+        snapshot = json.dumps(previews, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+        size = len(snapshot.encode("utf-8"))
+    except (ValueError, RecursionError):
+        raise ValueError("초안을 UTF-8 JSON으로 저장할 수 없습니다.") from None
+    if size > _MAX_PREVIEW_BACKUP_BYTES:
+        raise ValueError("초안 저장이 16MiB 제한을 초과했습니다.")
+    return snapshot
+
+
+def _validate_draft_restore(original: str) -> list[dict]:
+    previews = _parse_preview_backup(original)
+    if not previews or any(
+        not isinstance(preview.get("keyword"), str) or not preview["keyword"].strip()
+        or not isinstance(preview.get("blog"), dict) for preview in previews
+    ):
+        raise ValueError("복구할 콘텐츠 초안이 올바르지 않습니다.")
+    _encode_drafts(previews)
+    try:
+        _page({}, previews, connection_checks={})
+    except (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError, RecursionError):
+        raise ValueError("화면에 표시할 수 없는 초안이 백업에 포함되어 있습니다.") from None
+    return previews
 
 
 def _draft_fingerprint(preview: dict) -> str:
@@ -222,10 +249,7 @@ def _save_drafts(store, revision, previews):
     if store is None:
         _write_json(PREVIEW_PATH, previews)
         return
-    snapshot = json.dumps(previews, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
-    if len(snapshot.encode("utf-8")) > _MAX_PREVIEW_BACKUP_BYTES:
-        raise ValueError("초안 저장이 16MiB 제한을 초과했습니다.")
-    store.write(revision, snapshot)
+    store.write(revision, _encode_drafts(previews))
 
 
 def _parse_content_length(value: object) -> int:
@@ -1962,17 +1986,15 @@ def create_handler():
                 length = _request_body_content_length(self.headers)
                 if length > _MAX_PREVIEW_BACKUP_BYTES:
                     raise OverflowError
-                previews = _parse_preview_backup(_read_utf8_request_body(self.rfile, length))
-                if not previews or any(
-                    not isinstance(preview.get("keyword"), str) or not preview["keyword"].strip()
-                    or not isinstance(preview.get("blog"), dict) for preview in previews
-                ):
-                    raise ValueError("복구할 콘텐츠 초안이 올바르지 않습니다.")
+                previews = _validate_draft_restore(_read_utf8_request_body(self.rfile, length))
             except OverflowError:
                 respond({"error": "초안 백업이 16MiB 제한을 초과했습니다."}, 413)
                 return
             except ValueError as error:
                 respond({"error": str(error)}, 400)
+                return
+            except OSError:
+                respond({"error": "초안 복구를 준비하지 못했습니다."}, 503)
                 return
 
             # State-changing requests already hold STATE_MUTATION_LOCK.
@@ -1990,14 +2012,6 @@ def create_handler():
                 return
             if previous:
                 respond({"error": "저장된 초안이 있어 백업을 덮어쓸 수 없습니다."}, 409)
-                return
-            try:
-                _page({}, previews, connection_checks={})
-            except (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError):
-                respond({"error": "화면에 표시할 수 없는 초안이 백업에 포함되어 있습니다."}, 400)
-                return
-            except OSError:
-                respond({"error": "초안 복구를 준비하지 못했습니다."}, 503)
                 return
             try:
                 _save_drafts(store, revision, previews)
@@ -2284,7 +2298,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default=os.getenv("TAK_AUTO_HOST", "127.0.0.1"), help="바인딩 주소 (클라우드: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=int(os.getenv("PORT", "8765")))
+    parser.add_argument("--check-draft-backup", type=Path, help="서버 실행 없이 복구용 JSON 백업을 검사합니다.")
     args = parser.parse_args(argv)
+    if args.check_draft_backup is not None:
+        try:
+            original = _read_preview_backup(args.check_draft_backup, validate_json=False)
+            previews = _validate_draft_restore(original)
+        except OSError:
+            parser.exit(1, "초안 백업 파일을 읽거나 검사할 수 없습니다.\n")
+        except ValueError as error:
+            parser.exit(1, f"{error}\n")
+        print(json.dumps({"draft_count": len(previews), "sha256": hashlib.sha256(original.encode("utf-8")).hexdigest()}))
+        return 0
     if args.host not in {"127.0.0.1", "localhost"} and not (
         os.getenv("TAK_WEB_USERNAME", "").strip() and os.getenv("TAK_WEB_PASSWORD", "").strip()
     ):

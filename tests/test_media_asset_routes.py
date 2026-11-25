@@ -1,5 +1,7 @@
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import hashlib
+from io import StringIO
 from datetime import datetime, timedelta, timezone
 import json
 from http.client import HTTPConnection
@@ -46,6 +48,33 @@ class MediaAssetRouteTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
+
+    def test_draft_backup_preflight_checks_restore_without_starting_services(self):
+        source = self.data_dir / "backup.json"
+        original = '[{"keyword":"비공개 초안","blog":{}}]\n'.encode("utf-8")
+        source.write_bytes(original)
+        output = StringIO()
+        with patch.object(app, "start_scheduler") as scheduler, patch.object(
+            app, "_postgres_drafts",
+        ) as open_drafts, redirect_stdout(output):
+            self.assertEqual(app.main(["--check-draft-backup", str(source)]), 0)
+            self.assertEqual(json.loads(output.getvalue()), {
+                "draft_count": 1, "sha256": hashlib.sha256(original).hexdigest(),
+            })
+            scheduler.assert_not_called()
+            open_drafts.assert_not_called()
+        self.assertEqual(source.read_bytes(), original)
+
+        for invalid in (
+            b'[]',
+            b'[{"keyword":"test","blog":{},"shorts":[1]}]',
+            b'[{"keyword":"test","blog":{},"value":NaN}]',
+        ):
+            with self.subTest(invalid=invalid), redirect_stderr(StringIO()):
+                source.write_bytes(invalid)
+                with self.assertRaises(SystemExit) as rejected:
+                    app.main(["--check-draft-backup", str(source)])
+                self.assertEqual(rejected.exception.code, 1)
 
     def test_draft_backup_requires_auth_and_downloads_the_original_utf8_json(self):
         source = self.data_dir / "previews.json"
