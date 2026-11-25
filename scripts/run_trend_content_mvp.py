@@ -1349,7 +1349,8 @@ def _page(
     media_backup_html = (
         '<section class="toolbar"><h2>등록한 MP4 백업</h2><ul>'
         + "".join(
-            f'<li><a href="/media/backup/{asset.asset_id}">{escape(asset.filename)} 내려받기</a></li>'
+            f'<li><a href="/media/backup/{asset.asset_id}">{escape(asset.filename)} 내려받기</a> · '
+            f'<a href="/media/backup/{asset.asset_id}?manifest=1">검증 정보</a></li>'
             for asset in media_assets
         )
         + '</ul></section>'
@@ -1774,19 +1775,41 @@ def create_handler():
             except MediaAssetError:
                 self._respond("백업할 MP4를 찾을 수 없습니다.", 404, "text/plain; charset=utf-8")
                 return
-            self._send_media_asset(asset, backup=True)
+            manifest = parse_qs(urlparse(self.path).query).get("manifest") == ["1"]
+            self._send_media_asset(asset, backup=True, manifest=manifest)
 
-        def _send_media_asset(self, asset, *, backup=False):
+        def _send_media_asset(self, asset, *, backup=False, manifest=False):
             try:
                 with asset.path.open("rb") as handle:
                     size = os.fstat(handle.fileno()).st_size
-                    self._stream_media_asset(handle, asset, size, backup=backup)
+                    digest = None
+                    if backup:
+                        try:
+                            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                        except OSError:
+                            self._respond("MP4 원본을 읽을 수 없습니다.", 503, "text/plain; charset=utf-8")
+                            return
+                        recorded = asset.sha256
+                        if size != asset.size_bytes or (recorded is not None and recorded != digest):
+                            self._respond("MP4 원본의 무결성을 확인할 수 없습니다.", 409, "text/plain; charset=utf-8")
+                            return
+                        if manifest:
+                            metadata = asset.to_public_dict()
+                            metadata.update(sha256=digest, sha256_source="upload" if recorded is not None else "current-file")
+                            self._respond(
+                                json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+                                content_type="application/json; charset=utf-8",
+                                attachment=f"{asset.asset_id}.json",
+                            )
+                            return
+                    self._stream_media_asset(handle, asset, size, backup_digest=digest)
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except FileNotFoundError:
                 self._respond("MP4 파일을 찾을 수 없습니다.", 404, "text/plain; charset=utf-8")
 
-        def _stream_media_asset(self, handle, asset, size, *, backup):
+        def _stream_media_asset(self, handle, asset, size, *, backup_digest):
+            backup = backup_digest is not None
             start, end = 0, size - 1
             status = 200
             range_header = self.headers.get("Range", "").strip()
@@ -1824,6 +1847,8 @@ def create_handler():
             self.send_header("X-Content-Type-Options", "nosniff")
             disposition = "inline; filename=video.mp4"
             if backup:
+                self.send_header("X-Asset-SHA256", backup_digest)
+                self.send_header("X-Asset-SHA256-Source", "upload" if asset.sha256 is not None else "current-file")
                 disposition = f"attachment; filename={asset.asset_id}.mp4; filename*=UTF-8''{quote(asset.filename, safe='')}"
             self.send_header("Content-Disposition", disposition)
             self.send_header("Referrer-Policy", "no-referrer")

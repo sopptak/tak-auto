@@ -245,6 +245,7 @@ class MediaAssetRouteTests(unittest.TestCase):
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertTrue(response.headers["Content-Disposition"].startswith("attachment;"))
             self.assertIn("approved.mp4", response.headers["Content-Disposition"])
+            self.assertEqual(response.headers["X-Asset-SHA256"], hashlib.sha256(payload).hexdigest())
             self.assertEqual(response.read(), payload)
         with urlopen(Request(url, headers=dict(headers, Range="bytes=4-7")), timeout=5) as response:
             self.assertEqual(response.status, 206)
@@ -252,6 +253,38 @@ class MediaAssetRouteTests(unittest.TestCase):
             self.assertEqual(response.read(), b"ftyp")
         with urlopen(Request(self.base_url + "/", headers=headers), timeout=5) as response:
             self.assertIn(f'href="/media/backup/{asset_id}"', response.read().decode("utf-8"))
+
+    def test_mp4_backup_manifest_distinguishes_legacy_and_rejects_changed_upload(self):
+        payload, upload = self._upload()
+        with urlopen(upload, timeout=5) as response:
+            metadata = json.load(response)
+        asset_id = metadata["asset_id"]
+        expected = hashlib.sha256(payload).hexdigest()
+        self.assertEqual(metadata["sha256"], expected)
+        store = app._media_asset_store()
+        asset = store.get_asset(asset_id)
+        url = self.base_url + f"/media/backup/{asset_id}"
+        headers = {"Authorization": self.auth}
+        manifest = Request(url + "?manifest=1", headers=headers)
+        with urlopen(manifest, timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(json.load(response), dict(metadata, sha256_source="upload"))
+
+        changed = payload[:-1] + b"x"
+        asset.path.write_bytes(changed)
+        for request in (manifest, Request(url, headers=headers)):
+            with self.assertRaises(HTTPError) as mismatch:
+                urlopen(request, timeout=5)
+            with mismatch.exception as response:
+                self.assertEqual(response.code, 409)
+
+        index = json.loads(store.index_path.read_text(encoding="utf-8"))
+        del index[0]["sha256"]
+        store.index_path.write_text(json.dumps(index), encoding="utf-8")
+        with urlopen(manifest, timeout=5) as response:
+            legacy = json.load(response)
+            self.assertEqual(legacy["sha256_source"], "current-file")
+            self.assertEqual(legacy["sha256"], hashlib.sha256(changed).hexdigest())
 
     def test_dashboard_uses_a_nonce_scoped_script_policy(self):
         request = Request(self.base_url + "/", headers={"Authorization": self.auth})

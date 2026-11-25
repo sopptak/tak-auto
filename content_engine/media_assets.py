@@ -69,6 +69,7 @@ class MediaAsset:
     size_bytes: int
     created_at: str
     path: Path
+    sha256: str | None = None
 
     def to_public_dict(self) -> dict[str, object]:
         return {
@@ -76,6 +77,7 @@ class MediaAsset:
             "filename": self.filename,
             "size_bytes": self.size_bytes,
             "created_at": self.created_at,
+            "sha256": self.sha256,
         }
 
 
@@ -143,6 +145,7 @@ class MediaAssetStore:
                 size_bytes=int(row.get("size_bytes") or path.stat().st_size),
                 created_at=str(row.get("created_at") or ""),
                 path=path,
+                sha256=row.get("sha256"),
             ))
         return sorted(assets, key=lambda asset: asset.created_at, reverse=True)
 
@@ -167,6 +170,7 @@ class MediaAssetStore:
         final_path = self.asset_dir / f"{asset_id}.mp4"
         written = 0
         header = b""
+        digest = hashlib.sha256()
         temporary_path = None
         try:
             with tempfile.NamedTemporaryFile("wb", dir=self.asset_dir, delete=False) as handle:
@@ -178,6 +182,7 @@ class MediaAssetStore:
                     if len(header) < 12:
                         header += chunk[:12 - len(header)]
                     handle.write(chunk)
+                    digest.update(chunk)
                     written += len(chunk)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -193,15 +198,16 @@ class MediaAssetStore:
             except OSError:
                 pass
             created_at = datetime.now(timezone.utc).isoformat()
+            sha256 = digest.hexdigest()
             row = {
                 "asset_id": asset_id, "filename": safe_name,
-                "size_bytes": written, "created_at": created_at,
+                "size_bytes": written, "created_at": created_at, "sha256": sha256,
             }
             with _INDEX_LOCK:
                 rows = self._load_index()
                 rows.append(row)
                 self._save_index(rows)
-            return MediaAsset(asset_id, safe_name, written, created_at, final_path)
+            return MediaAsset(asset_id, safe_name, written, created_at, final_path, sha256)
         except Exception:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
