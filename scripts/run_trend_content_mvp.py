@@ -21,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import parse_qs, urlparse, unquote
+from urllib.parse import parse_qs, quote, urlparse, unquote
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1346,6 +1346,15 @@ def _page(
         if media_key_ready else
         '<section class="toolbar"><h2>쇼츠 영상 파일 등록</h2><p class="warning">TAK_AUTO_MEDIA_SIGNING_KEY 설정 후 사용할 수 있습니다.</p></section>'
     )
+    media_backup_html = (
+        '<section class="toolbar"><h2>등록한 MP4 백업</h2><ul>'
+        + "".join(
+            f'<li><a href="/media/backup/{asset.asset_id}">{escape(asset.filename)} 내려받기</a></li>'
+            for asset in media_assets
+        )
+        + '</ul></section>'
+        if media_assets else ""
+    )
     error_html = f'<div class="error">{escape(error)}</div>' if error else ""
     if not report:
         report = {}
@@ -1589,6 +1598,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p class="meta">검색량 순위가 아니라 최신 근거·한국 독자 관련성·콘텐츠 설명 가치에 따른 편집 후보입니다.</p></section>
 <h2>발굴된 트렌드 {len(trends)}개</h2><div class="grid">{''.join(cards) or '<p>아직 조사 결과가 없습니다. 위 버튼으로 첫 조사를 실행하세요.</p>'}</div>
 {media_upload_html}
+{media_backup_html}
 <h2>생성한 콘텐츠 패키지 {len(previews)}개</h2>
 {'<p><a href="/previews/backup">초안 JSON 백업 내려받기</a></p>' if previews else ''}
 {'' if previews else '<p><label>초안 백업 JSON <input type="file" id="preview-backup-file" accept=".json,application/json"></label> <button type="button" id="restore-preview-backup">초안 복구</button></p><p id="preview-restore-result" class="meta" role="status"></p>'}
@@ -1756,7 +1766,27 @@ def create_handler():
             except MediaAssetError:
                 self._respond("유효하지 않거나 만료된 미디어 URL입니다.", 403, "text/plain; charset=utf-8")
                 return
-            size = asset.path.stat().st_size
+            self._send_media_asset(asset)
+
+        def _backup_media_asset(self, asset_id: str):
+            try:
+                asset = _media_asset_store().get_asset(asset_id)
+            except MediaAssetError:
+                self._respond("백업할 MP4를 찾을 수 없습니다.", 404, "text/plain; charset=utf-8")
+                return
+            self._send_media_asset(asset, backup=True)
+
+        def _send_media_asset(self, asset, *, backup=False):
+            try:
+                with asset.path.open("rb") as handle:
+                    size = os.fstat(handle.fileno()).st_size
+                    self._stream_media_asset(handle, asset, size, backup=backup)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except FileNotFoundError:
+                self._respond("MP4 파일을 찾을 수 없습니다.", 404, "text/plain; charset=utf-8")
+
+        def _stream_media_asset(self, handle, asset, size, *, backup):
             start, end = 0, size - 1
             status = 200
             range_header = self.headers.get("Range", "").strip()
@@ -1780,6 +1810,8 @@ def create_handler():
                 except (ValueError, TypeError):
                     self.send_response(416)
                     self.send_header("Content-Range", f"bytes */{size}")
+                    if backup:
+                        self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
@@ -1788,22 +1820,24 @@ def create_handler():
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "public, max-age=300")
+            self.send_header("Cache-Control", "no-store" if backup else "public, max-age=300")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Disposition", "inline; filename=video.mp4")
+            disposition = "inline; filename=video.mp4"
+            if backup:
+                disposition = f"attachment; filename={asset.asset_id}.mp4; filename*=UTF-8''{quote(asset.filename, safe='')}"
+            self.send_header("Content-Disposition", disposition)
             self.send_header("Referrer-Policy", "no-referrer")
             if status == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.end_headers()
-            with asset.path.open("rb") as handle:
-                handle.seek(start)
-                remaining = length
-                while remaining:
-                    chunk = handle.read(min(256 * 1024, remaining))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
+            handle.seek(start)
+            remaining = length
+            while remaining:
+                chunk = handle.read(min(256 * 1024, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
 
         def _start_oauth(self, platform: str):
             if platform not in PROVIDERS:
@@ -1891,6 +1925,10 @@ def create_handler():
                 self._finish_oauth(request_path[len(callback_prefix):])
                 return
             if not self._require_auth():
+                return
+            backup_prefix = "/media/backup/"
+            if request_path.startswith(backup_prefix):
+                self._backup_media_asset(request_path[len(backup_prefix):])
                 return
             if request_path == "/previews/backup":
                 try:

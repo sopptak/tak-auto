@@ -230,6 +230,29 @@ class MediaAssetRouteTests(unittest.TestCase):
             self.assertEqual(response.headers.get("Content-Type"), "video/mp4")
             self.assertEqual(response.read(), payload)
 
+    def test_mp4_backup_requires_login_and_preserves_original_bytes(self):
+        payload, upload = self._upload()
+        with urlopen(upload, timeout=5) as response:
+            asset_id = json.load(response)["asset_id"]
+        url = self.base_url + "/media/backup/" + asset_id
+        for headers in ({}, {"Authorization": "Basic invalid"}):
+            with self.subTest(headers=headers), self.assertRaises(HTTPError) as unauthorized:
+                urlopen(Request(url, headers=headers), timeout=5)
+            with unauthorized.exception as response:
+                self.assertEqual(response.code, 401)
+        headers = {"Authorization": self.auth}
+        with urlopen(Request(url, headers=headers), timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertTrue(response.headers["Content-Disposition"].startswith("attachment;"))
+            self.assertIn("approved.mp4", response.headers["Content-Disposition"])
+            self.assertEqual(response.read(), payload)
+        with urlopen(Request(url, headers=dict(headers, Range="bytes=4-7")), timeout=5) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(response.read(), b"ftyp")
+        with urlopen(Request(self.base_url + "/", headers=headers), timeout=5) as response:
+            self.assertIn(f'href="/media/backup/{asset_id}"', response.read().decode("utf-8"))
+
     def test_dashboard_uses_a_nonce_scoped_script_policy(self):
         request = Request(self.base_url + "/", headers={"Authorization": self.auth})
         with urlopen(request, timeout=5) as response:
