@@ -144,6 +144,7 @@ SNS 연결을 준비할 경우에만 추가:
   1. `python scripts/transfer_publishing_queue.py --source <대기열 복사본>`으로 파일을 검증한다. 기존 대기열이 없는 신규 설치는 `--empty`로 빈 상태를 명시한다.
   2. 승인된 전환에서만 가져오기용 비밀 설정 `TAK_AUTO_QUEUE_IMPORT_DSN`을 사용해 같은 명령에 `--apply`를 붙인다. 같은 자료의 반복 적용은 유지되고, 다른 데이터가 이미 들어 있으면 중단한다.
   3. 웹과 작업자에 `TAK_AUTO_QUEUE_BACKEND=postgres`와 런타임용 `TAK_AUTO_QUEUE_DSN`을 설정한다. `/health`에서 `queue_backend=postgres`, `queue_ready=true`, `publishing_enabled=false`를 확인하고 대시보드에서 대기열과 이력을 대조한다.
+- 무료 Render에서는 `python scripts/check_trend_factory_deployment.py <HTTPS 서비스 주소> --queue-only --expect-revision <커밋 SHA> --timeout 60`으로 대기열 연결을 읽기 전용으로 점검한다. 이 모드는 웹 인증·조사 설정과 게시 비활성화도 요구한다. 무료 환경의 파일 저장소는 임시이며, 전체 환경 점검은 기존처럼 영구 디스크를 요구한다.
 - 데이터베이스 연결 실패 시 파일 대기열로 자동 전환하지 않는다. 새 버전 확인을 통과해 처리 상태를 저장한 작업자만 플랫폼을 호출한다. 게시 후 저장이 실패해 처리 상태가 남은 경우 플랫폼에서 게시 여부를 직접 확인한 뒤 수동 확인 절차로 처리한다. 대기열 전체와 이력을 한 행에 저장하므로 대기열이 커질 때는 저장 크기와 지연을 점검한다.
 - 파일 저장으로 복귀할 때도 게시를 끄고 모든 쓰기를 중단한다. `python scripts/transfer_publishing_queue.py --export <새 보호 경로의 JSON>`으로 최신 상태를 내보낸 뒤 검증한다. 기존 파일은 덮어쓰지 않으므로 각 복사본을 보관한 상태로 교체하고 웹과 작업자 설정을 함께 바꾼다. 내보낸 파일은 초안과 확인 이력을 포함하므로 보호 경로에 두고 장기 보관본은 암호화한다.
 - PostgreSQL 사용 중 Render 디스크만 백업하면 DB 대기열은 포함되지 않는다. 같은 시점으로 복구하려면 웹과 작업자의 쓰기를 멈춘 뒤 대기열 내보내기와 디스크 복제본을 함께 보관한다. 운영 중 파일 대기열로 전환하거나 옛 JSON을 다시 넣기 전에 DB의 최신 게시 결과를 확인한다.
