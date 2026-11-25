@@ -163,6 +163,22 @@ def _read_json(path: Path, default):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _read_preview_backup(path: Path) -> str:
+    max_bytes = 16 * 1024 * 1024
+    with _JSON_REPLACE_LOCK, path.open("rb") as source:
+        raw = source.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError("초안 백업이 16MiB 제한을 초과했습니다.")
+    try:
+        original = raw.decode("utf-8")
+        previews = json.loads(original)
+    except (ValueError, RecursionError):
+        raise ValueError("원본 초안 파일의 JSON을 확인할 수 없습니다.") from None
+    if not isinstance(previews, list) or not all(isinstance(preview, dict) for preview in previews):
+        raise ValueError("원본 초안 파일의 형식이 올바르지 않습니다.")
+    return original
+
+
 def _parse_content_length(value: object) -> int:
     """Parse an HTTP Content-Length without accepting signs or oversized integers."""
     raw = str("0" if value is None else value).strip()
@@ -1490,7 +1506,9 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p class="meta">검색량 순위가 아니라 최신 근거·한국 독자 관련성·콘텐츠 설명 가치에 따른 편집 후보입니다.</p></section>
 <h2>발굴된 트렌드 {len(trends)}개</h2><div class="grid">{''.join(cards) or '<p>아직 조사 결과가 없습니다. 위 버튼으로 첫 조사를 실행하세요.</p>'}</div>
 {media_upload_html}
-<h2>생성한 콘텐츠 패키지 {len(previews)}개</h2>{''.join(preview_cards) or '<p>트렌드를 선택해 콘텐츠 패키지를 생성하세요.</p>'}
+<h2>생성한 콘텐츠 패키지 {len(previews)}개</h2>
+{'<p><a href="/previews/backup">초안 JSON 백업 내려받기</a></p>' if previews else ''}
+{''.join(preview_cards) or '<p>트렌드를 선택해 콘텐츠 패키지를 생성하세요.</p>'}
 {queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}
 </main><script>
 document.querySelectorAll('form[action="/discover"], form[action="/generate"], form[action="/editorial/revise"]').forEach((form) => {{
@@ -1563,7 +1581,10 @@ if (publishForm) {{
 
 def create_handler():
     class Handler(BaseHTTPRequestHandler):
-        def _respond(self, body: str, status: int = 200, content_type: str = "text/html; charset=utf-8", *, cookie: str | list[str] = ""):
+        def _respond(
+            self, body: str, status: int = 200, content_type: str = "text/html; charset=utf-8",
+            *, cookie: str | list[str] = "", attachment: str = "",
+        ):
             security_policy = "default-src 'none'; frame-ancestors 'none'"
             if content_type.lower().startswith("text/html"):
                 nonce = secrets.token_urlsafe(18)
@@ -1583,6 +1604,8 @@ def create_handler():
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", security_policy)
             self.send_header("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
+            if attachment:
+                self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
             if isinstance(cookie, list):
                 for value in cookie:
                     self.send_header("Set-Cookie", value)
@@ -1762,6 +1785,21 @@ def create_handler():
                 self._finish_oauth(request_path[len(callback_prefix):])
                 return
             if not self._require_auth():
+                return
+            if request_path == "/previews/backup":
+                try:
+                    backup = _read_preview_backup(PREVIEW_PATH)
+                except FileNotFoundError:
+                    self._respond("백업할 초안 파일이 없습니다.", 404, "text/plain; charset=utf-8")
+                except ValueError as error:
+                    self._respond(str(error), 409, "text/plain; charset=utf-8")
+                except OSError:
+                    self._respond("초안 백업을 읽을 수 없습니다.", 503, "text/plain; charset=utf-8")
+                else:
+                    self._respond(
+                        backup, content_type="application/json; charset=utf-8",
+                        attachment="tak_auto_content_previews.json",
+                    )
                 return
             oauth_prefix = "/connections/oauth/"
             if request_path.startswith(oauth_prefix):

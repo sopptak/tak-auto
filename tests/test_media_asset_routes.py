@@ -47,6 +47,41 @@ class MediaAssetRouteTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=2)
 
+    def test_draft_backup_requires_auth_and_downloads_the_original_utf8_json(self):
+        source = self.data_dir / "previews.json"
+        original = '[{"title":"검토한 초안","edited_body":"수정 본문"}]\n'.encode("utf-8")
+        source.write_bytes(original)
+        url = self.base_url + "/previews/backup"
+        with patch.object(app, "PREVIEW_PATH", source), \
+                patch.object(app, "open_publishing_queue") as open_queue:
+            with self.assertRaises(HTTPError) as unauthorized:
+                urlopen(url, timeout=5)
+            self.assertEqual(unauthorized.exception.code, 401)
+            unauthorized.exception.close()
+
+            request = Request(url, headers={"Authorization": self.auth})
+            with urlopen(request, timeout=5) as response:
+                self.assertEqual(response.headers["Content-Disposition"], 'attachment; filename="tak_auto_content_previews.json"')
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(response.read(), original)
+            open_queue.assert_not_called()
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_draft_backup_rejects_missing_or_invalid_source(self):
+        source = self.data_dir / "previews.json"
+        request = Request(self.base_url + "/previews/backup", headers={"Authorization": self.auth})
+        with patch.object(app, "PREVIEW_PATH", source):
+            with self.assertRaises(HTTPError) as missing:
+                urlopen(request, timeout=5)
+            self.assertEqual(missing.exception.code, 404)
+            missing.exception.close()
+            source.write_text('{"unexpected":"broken data"}', encoding="utf-8")
+            with self.assertRaises(HTTPError) as invalid:
+                urlopen(request, timeout=5)
+            self.assertEqual(invalid.exception.code, 409)
+            self.assertNotIn(b"broken data", invalid.exception.read())
+            invalid.exception.close()
+
     def _upload(self, *, authorization=True, origin="https://tak-auto.example.test",
                 content_type="video/mp4", body=None):
         payload = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 128 if body is None else body
@@ -80,7 +115,8 @@ class MediaAssetRouteTests(unittest.TestCase):
             if auth:
                 headers["Authorization"] = auth
             data = urlencode({"item_id": item["id"], "confirmed_unpublished": confirmed}).encode()
-            request = Request(self.base_url + "/queue/close-unpublished", data=data, headers=headers)
+            body = data if auth and origin == "https://tak-auto.example.test" else b""
+            request = Request(self.base_url + "/queue/close-unpublished", data=body, headers=headers)
             with urlopen(request, timeout=5) as response:
                 return response.status
 
@@ -88,11 +124,12 @@ class MediaAssetRouteTests(unittest.TestCase):
                 patch.object(app, "PREVIEW_PATH", self.data_dir / "previews.json"):
             for expected, kwargs in ((401, {"auth": ""}), (403, {"origin": "https://wrong.example.test"}),
                                      (400, {"confirmed": ""})):
-                with self.subTest(expected=expected), self.assertRaises(HTTPError) as caught:
-                    post(**kwargs)
-                self.assertEqual(caught.exception.code, expected)
-                caught.exception.close()
-                self.assertEqual(queue.snapshot()["items"][0]["status"], "needs_review")
+                with self.subTest(expected=expected):
+                    with self.assertRaises(HTTPError) as caught:
+                        post(**kwargs)
+                    self.assertEqual(caught.exception.code, expected)
+                    caught.exception.close()
+                    self.assertEqual(queue.snapshot()["items"][0]["status"], "needs_review")
             self.assertEqual(post(), 200)
 
         saved = queue.snapshot()["items"][0]
