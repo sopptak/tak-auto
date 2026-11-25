@@ -70,6 +70,7 @@ class MediaAsset:
     created_at: str
     path: Path
     sha256: str | None = None
+    sha256_source: str = "upload"
 
     def to_public_dict(self) -> dict[str, object]:
         return {
@@ -146,6 +147,7 @@ class MediaAssetStore:
                 created_at=str(row.get("created_at") or ""),
                 path=path,
                 sha256=row.get("sha256"),
+                sha256_source=row.get("sha256_source", "upload"),
             ))
         return sorted(assets, key=lambda asset: asset.created_at, reverse=True)
 
@@ -159,15 +161,48 @@ class MediaAssetStore:
 
     def save_stream(self, stream: BinaryIO, content_length: int, filename: str,
                     *, max_bytes: int = DEFAULT_MAX_BYTES) -> MediaAsset:
-        if content_length <= 0 or content_length > max_bytes:
-            raise MediaAssetError(f"MP4 파일 크기는 1~{max_bytes // (1024 * 1024)}MB 범위여야 합니다.")
         safe_name = Path(str(filename or "video.mp4").replace("\\", "/")).name
-        safe_name = "".join(char for char in safe_name if char.isprintable() and char not in "\r\n")[:160]
-        if not safe_name.lower().endswith(".mp4"):
+        safe_name = "".join(char for char in safe_name if char.isprintable())[:160]
+        asset = MediaAsset(
+            os.urandom(16).hex(), safe_name, content_length, datetime.now(timezone.utc).isoformat(),
+            self.asset_dir,
+        )
+        return self._store_stream(stream, asset, max_bytes=max_bytes)[0]
+
+    def restore_stream(self, stream: BinaryIO, manifest: dict) -> tuple[MediaAsset, bool]:
+        if not isinstance(manifest, dict):
+            raise MediaAssetError("MP4 검증 정보가 올바르지 않습니다.")
+        asset_id = manifest.get("asset_id")
+        filename = manifest.get("filename")
+        size = manifest.get("size_bytes")
+        created_at = manifest.get("created_at")
+        digest = manifest.get("sha256")
+        source = manifest.get("sha256_source")
+        if (
+            not isinstance(asset_id, str) or not ASSET_ID_PATTERN.fullmatch(asset_id)
+            or not isinstance(filename, str) or not 1 <= len(filename) <= 160
+            or not filename.isprintable() or "/" in filename or "\\" in filename
+            or type(size) is not int
+            or not isinstance(created_at, str) or not 1 <= len(created_at) <= 64
+            or source not in ("upload", "current-file")
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            raise MediaAssetError("MP4 검증 정보가 올바르지 않습니다.")
+        try:
+            if datetime.fromisoformat(created_at).utcoffset() is None:
+                raise ValueError
+        except ValueError:
+            raise MediaAssetError("MP4 등록 시각이 올바르지 않습니다.") from None
+        asset = MediaAsset(asset_id, filename, size, created_at, self.asset_dir, digest, source)
+        return self._store_stream(stream, asset, max_bytes=DEFAULT_MAX_BYTES)
+
+    def _store_stream(self, stream: BinaryIO, asset: MediaAsset, *, max_bytes: int) -> tuple[MediaAsset, bool]:
+        if not 0 < asset.size_bytes <= max_bytes:
+            raise MediaAssetError(f"MP4 파일 크기는 1~{max_bytes // (1024 * 1024)}MB 범위여야 합니다.")
+        if not asset.filename.lower().endswith(".mp4"):
             raise MediaAssetError("MP4 파일만 등록할 수 있습니다.")
         self.asset_dir.mkdir(parents=True, exist_ok=True)
-        asset_id = os.urandom(16).hex()
-        final_path = self.asset_dir / f"{asset_id}.mp4"
+        final_path = self.asset_dir / f"{asset.asset_id}.mp4"
         written = 0
         header = b""
         digest = hashlib.sha256()
@@ -175,44 +210,59 @@ class MediaAssetStore:
         try:
             with tempfile.NamedTemporaryFile("wb", dir=self.asset_dir, delete=False) as handle:
                 temporary_path = Path(handle.name)
-                while written < content_length:
-                    chunk = stream.read(min(1024 * 1024, content_length - written))
+                while written < asset.size_bytes:
+                    chunk = stream.read(min(1024 * 1024, asset.size_bytes - written))
                     if not chunk:
-                        raise MediaAssetError("업로드된 파일 길이가 Content-Length와 일치하지 않습니다.")
+                        raise MediaAssetError("업로드된 파일 길이가 Content-Length 또는 검증 정보와 일치하지 않습니다.")
                     if len(header) < 12:
                         header += chunk[:12 - len(header)]
                     handle.write(chunk)
                     digest.update(chunk)
                     written += len(chunk)
+                if asset.sha256 is not None and stream.read(1):
+                    raise MediaAssetError("MP4 파일 길이가 등록 정보와 일치하지 않습니다.")
                 handle.flush()
                 os.fsync(handle.fileno())
             if len(header) < 12 or header[4:8] != b"ftyp":
                 raise MediaAssetError("업로드 파일이 올바른 MP4 컨테이너가 아닙니다.")
-            temporary_path.replace(final_path)
-            try:
-                directory_fd = os.open(self.asset_dir, os.O_RDONLY)
-                try:
-                    os.fsync(directory_fd)
-                finally:
-                    os.close(directory_fd)
-            except OSError:
-                pass
-            created_at = datetime.now(timezone.utc).isoformat()
             sha256 = digest.hexdigest()
-            row = {
-                "asset_id": asset_id, "filename": safe_name,
-                "size_bytes": written, "created_at": created_at, "sha256": sha256,
-            }
+            if asset.sha256 is not None and asset.sha256 != sha256:
+                raise MediaAssetError("백업 MP4의 SHA-256이 검증 정보와 일치하지 않습니다.")
+            saved = MediaAsset(asset.asset_id, asset.filename, written, asset.created_at, final_path, sha256, asset.sha256_source)
+            row = saved.to_public_dict()
+            if asset.sha256_source == "current-file":
+                row["sha256_source"] = asset.sha256_source
             with _INDEX_LOCK:
                 rows = self._load_index()
-                rows.append(row)
-                self._save_index(rows)
-            return MediaAsset(asset_id, safe_name, written, created_at, final_path, sha256)
-        except Exception:
+                registered = [item for item in rows if item.get("asset_id") == asset.asset_id]
+                if registered or final_path.exists():
+                    if registered == [row] and final_path.is_file():
+                        with final_path.open("rb") as existing:
+                            if hashlib.file_digest(existing, "sha256").hexdigest() == sha256:
+                                return saved, False
+                    raise MediaAssetError("같은 MP4 자산 ID가 이미 있어 복구할 수 없습니다.")
+                # Link atomically without replacing a file created by another process.
+                try:
+                    os.link(temporary_path, final_path)
+                except FileExistsError:
+                    raise MediaAssetError("같은 MP4 자산 ID가 이미 있어 복구할 수 없습니다.") from None
+                try:
+                    directory_fd = os.open(self.asset_dir, os.O_RDONLY)
+                    try:
+                        os.fsync(directory_fd)
+                    finally:
+                        os.close(directory_fd)
+                except OSError:
+                    pass
+                try:
+                    self._save_index([*rows, row])
+                except Exception:
+                    final_path.unlink(missing_ok=True)
+                    raise
+            return saved, True
+        finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
-            final_path.unlink(missing_ok=True)
-            raise
 
     def _signature(self, asset_id: str, expires_at: int) -> str:
         message = f"{asset_id}:{expires_at}".encode("ascii")

@@ -1795,7 +1795,7 @@ def create_handler():
                             return
                         if manifest:
                             metadata = asset.to_public_dict()
-                            metadata.update(sha256=digest, sha256_source="upload" if recorded is not None else "current-file")
+                            metadata.update(sha256=digest, sha256_source=asset.sha256_source if recorded is not None else "current-file")
                             self._respond(
                                 json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
                                 content_type="application/json; charset=utf-8",
@@ -1848,7 +1848,7 @@ def create_handler():
             disposition = "inline; filename=video.mp4"
             if backup:
                 self.send_header("X-Asset-SHA256", backup_digest)
-                self.send_header("X-Asset-SHA256-Source", "upload" if asset.sha256 is not None else "current-file")
+                self.send_header("X-Asset-SHA256-Source", asset.sha256_source if asset.sha256 is not None else "current-file")
                 disposition = f"attachment; filename={asset.asset_id}.mp4; filename*=UTF-8''{quote(asset.filename, safe='')}"
             self.send_header("Content-Disposition", disposition)
             self.send_header("Referrer-Policy", "no-referrer")
