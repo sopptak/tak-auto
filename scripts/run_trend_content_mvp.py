@@ -35,6 +35,7 @@ from content_engine.publishing_connections import (
     VERIFY_PLATFORMS, connection_dashboard, publishing_connection_statuses,
     verify_publishing_connection,
 )
+from content_engine.postgres_draft_store import PostgresDraftStore
 from content_engine.postgres_queue_store import open_publishing_queue, queue_backend
 from content_engine.publishing_queue import QueueError, QueueStoreError, queue_dashboard
 from content_engine.performance_insight import load_insights, STATUS_ACCEPTED
@@ -187,6 +188,44 @@ def _read_preview_backup(path: Path) -> str:
         raise ValueError("초안 백업 파일은 UTF-8이어야 합니다.") from None
     _parse_preview_backup(original)
     return original
+
+
+def _draft_fingerprint(preview: dict) -> str:
+    normalized = json.dumps(preview, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _postgres_drafts(environ=None):
+    values = os.environ if environ is None else environ
+    backend = values.get("TAK_AUTO_DRAFT_BACKEND", "file").strip().lower()
+    if backend == "file":
+        return None
+    if backend != "postgres":
+        raise QueueStoreError("지원하지 않는 초안 저장 방식입니다.")
+    return PostgresDraftStore(
+        values.get("TAK_AUTO_QUEUE_DSN", ""),
+        values.get("TAK_AUTO_QUEUE_SSL_ROOT_CERT", "").strip() or "system",
+    )
+
+
+def _load_drafts(store):
+    if store is None:
+        return None, _read_json(PREVIEW_PATH, [])
+    revision, snapshot = store.read()
+    try:
+        return revision, _parse_preview_backup(snapshot)
+    except ValueError as error:
+        raise QueueStoreError(str(error)) from None
+
+
+def _save_drafts(store, revision, previews):
+    if store is None:
+        _write_json(PREVIEW_PATH, previews)
+        return
+    snapshot = json.dumps(previews, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    if len(snapshot.encode("utf-8")) > _MAX_PREVIEW_BACKUP_BYTES:
+        raise ValueError("초안 저장이 16MiB 제한을 초과했습니다.")
+    store.write(revision, snapshot)
 
 
 def _parse_content_length(value: object) -> int:
@@ -362,6 +401,13 @@ def _health_payload(environ=None) -> dict[str, object]:
             queue_ready = open_publishing_queue(QUEUE_PATH, values).storage_ready()
         except QueueStoreError:
             pass
+    draft_backend = values.get("TAK_AUTO_DRAFT_BACKEND", "file").strip().lower()
+    drafts_ready = draft_backend == "file" and not USING_EPHEMERAL_STORAGE
+    if draft_backend == "postgres":
+        try:
+            drafts_ready = _postgres_drafts(values).ready()
+        except QueueStoreError:
+            pass
     return {
         "status": "ok", "perplexity_configured": perplexity_ready,
         "web_auth_configured": auth_ready, "publishing_enabled": publishing_enabled,
@@ -370,7 +416,9 @@ def _health_payload(environ=None) -> dict[str, object]:
         "storage_mode": "persistent_disk" if not USING_EPHEMERAL_STORAGE else "ephemeral_fallback",
         "queue_backend": backend if backend in {"file", "postgres"} else "invalid",
         "queue_ready": queue_ready,
-        "ready": perplexity_ready and auth_ready and not USING_EPHEMERAL_STORAGE and queue_ready
+        "draft_backend": draft_backend if draft_backend in {"file", "postgres"} else "invalid",
+        "drafts_persistent": drafts_ready,
+        "ready": perplexity_ready and auth_ready and not USING_EPHEMERAL_STORAGE and queue_ready and drafts_ready
         and (not publishing_enabled or publisher_configured),
         "revision": revision,
     }
@@ -1473,6 +1521,7 @@ def _page(
     <p class="warning">승인 후에도 실제 게시 기능은 기본 비활성 상태입니다.</p>
     <form method="post" action="/queue/approve" class="queue-form">
       <input type="hidden" name="preview_index" value="{preview_index}">
+      <input type="hidden" name="draft_fingerprint" value="{_draft_fingerprint(preview)}">
       <label>플랫폼 <select name="platform">{platform_options}</select></label>
       <label>영상 파일 <select name="media_asset_id"><option value="">영상 선택 (영상 플랫폼만)</option>{asset_options}</select></label>
       <label>TikTok 공개 범위 (TikTok 선택 시 필수) <select name="privacy_level"><option value="">공개 범위 선택</option><option value="SELF_ONLY">나만 보기</option><option value="MUTUAL_FOLLOW_FRIENDS">맞팔로워</option><option value="FOLLOWER_OF_CREATOR">팔로워</option><option value="PUBLIC_TO_EVERYONE">전체 공개</option></select></label>
@@ -1750,7 +1799,7 @@ def create_handler():
                 secure = _oauth_cookie_is_secure(platform)
                 self._redirect(url, cookie=_oauth_cookie(f"tak_oauth_{platform}", state, secure=secure))
             except SocialOAuthError as error:
-                self._respond(_page(_read_json(TREND_PATH, {}), _read_json(PREVIEW_PATH, []), str(error)), 400)
+                self._respond(_page(_read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1], str(error)), 400)
 
         def _finish_oauth(self, platform: str):
             cookie_platform = platform if platform in PROVIDERS else "invalid"
@@ -1821,7 +1870,8 @@ def create_handler():
                 return
             if request_path == "/previews/backup":
                 try:
-                    backup = _read_preview_backup(PREVIEW_PATH)
+                    store = _postgres_drafts()
+                    backup = _read_preview_backup(PREVIEW_PATH) if store is None else store.read()[1]
                 except FileNotFoundError:
                     self._respond("백업할 초안 파일이 없습니다.", 404, "text/plain; charset=utf-8")
                 except ValueError as error:
@@ -1839,7 +1889,7 @@ def create_handler():
                 self._start_oauth(request_path[len(oauth_prefix):])
                 return
             report = _read_json(TREND_PATH, {})
-            previews = _read_json(PREVIEW_PATH, [])
+            previews = _load_drafts(_postgres_drafts())[1]
             queue_snapshot = open_publishing_queue(QUEUE_PATH).snapshot()
             self._respond(_page(report, previews, queue_snapshot=queue_snapshot))
 
@@ -1870,7 +1920,7 @@ def create_handler():
                 if action_in_flight:
                     self.close_connection = True
                     report = _read_json(TREND_PATH, {})
-                    previews = _read_json(PREVIEW_PATH, [])
+                    previews = _load_drafts(_postgres_drafts())[1]
                     self._respond(
                         _page(
                             report, previews,
@@ -1926,8 +1976,13 @@ def create_handler():
                 return
 
             # State-changing requests already hold STATE_MUTATION_LOCK.
+            store = _postgres_drafts()
+            revision = None
             try:
-                previous = _parse_preview_backup(_read_preview_backup(PREVIEW_PATH))
+                if store is None:
+                    previous = _parse_preview_backup(_read_preview_backup(PREVIEW_PATH))
+                else:
+                    revision, previous = _load_drafts(store)
             except FileNotFoundError:
                 previous = []
             except (ValueError, OSError):
@@ -1945,7 +2000,7 @@ def create_handler():
                 respond({"error": "초안 복구를 준비하지 못했습니다."}, 503)
                 return
             try:
-                _write_json(PREVIEW_PATH, previews)
+                _save_drafts(store, revision, previews)
             except (OSError, ValueError):
                 respond({"error": "복구한 초안을 저장하지 못했습니다."}, 507)
                 return
@@ -2033,7 +2088,8 @@ def create_handler():
                     self._respond(_page(_read_json(TREND_PATH, {}), [], safe_message), 400)
                 return
             report = _read_json(TREND_PATH, {})
-            previews = _read_json(PREVIEW_PATH, [])
+            draft_store = _postgres_drafts()
+            draft_revision, previews = _load_drafts(draft_store)
             queue = open_publishing_queue(QUEUE_PATH)
             try:
                 if self.path == "/connections/disconnect":
@@ -2064,7 +2120,7 @@ def create_handler():
                     )
                     previews = [row for row in previews if row.get("keyword") != preview["keyword"]]
                     previews.insert(0, preview)
-                    _write_json(PREVIEW_PATH, previews[:10])
+                    _save_drafts(draft_store, draft_revision, previews[:10])
                     self._respond(_page(report, previews[:10], queue_snapshot=queue.snapshot()))
                     return
                 if self.path == "/editorial/revise":
@@ -2117,7 +2173,7 @@ def create_handler():
                     revisions = preview.setdefault("editorial_revisions", [])
                     revisions.insert(0, revision)
                     preview["editorial_revisions"] = revisions[:20]
-                    _write_json(PREVIEW_PATH, previews)
+                    _save_drafts(draft_store, draft_revision, previews)
                     self._respond(_page(report, previews, "수정 문구를 생성했습니다. 원문과 비교한 뒤 직접 적용 여부를 결정하세요.", queue.snapshot()))
                     return
                 if self.path == "/editorial/apply":
@@ -2129,7 +2185,7 @@ def create_handler():
                     applied_by = os.getenv("TAK_WEB_USERNAME", "local-user").strip() or "local-user"
                     confirm_unresolved = form.get("confirm_unresolved", [""])[0] == "1"
                     _apply_editorial_revision(preview, revision_id, applied_by, confirm_unresolved=confirm_unresolved)
-                    _write_json(PREVIEW_PATH, previews)
+                    _save_drafts(draft_store, draft_revision, previews)
                     self._respond(_page(report, previews, "선택한 수정본을 적용했습니다. 원문은 수정 이력에 보존했습니다.", queue.snapshot()))
                     return
                 if self.path == "/editorial/revert":
@@ -2139,19 +2195,22 @@ def create_handler():
                         raise ValueError("복구할 수정 이력을 찾을 수 없습니다.")
                     preview = previews[preview_index]
                     _revert_editorial_revision(preview, revision_id)
-                    _write_json(PREVIEW_PATH, previews)
+                    _save_drafts(draft_store, draft_revision, previews)
                     self._respond(_page(report, previews, "선택한 수정 적용을 되돌렸습니다. 복구 이력은 보존했습니다.", queue.snapshot()))
                     return
                 if self.path == "/queue/approve":
                     index = int(form.get("preview_index", ["-1"])[0])
                     if index < 0 or index >= len(previews):
                         raise ValueError("승인할 콘텐츠 초안을 찾을 수 없습니다.")
+                    preview = previews[index]
+                    fingerprint = _draft_fingerprint(preview)
+                    supplied = form.get("draft_fingerprint", [""])[0]
+                    if not supplied.isascii() or not hmac.compare_digest(supplied, fingerprint):
+                        raise ValueError("초안이 갱신되었습니다. 최신 화면에서 내용을 검토한 뒤 승인하세요.")
                     platform = form.get("platform", [""])[0]
                     local_time = datetime.strptime(form.get("scheduled_at", [""])[0], "%Y-%m-%dT%H:%M")
                     scheduled_at = local_time.replace(tzinfo=KST)
-                    preview = previews[index]
-                    preview_key = json.dumps(preview, ensure_ascii=False, sort_keys=True)
-                    content_id = "trend-" + hashlib.sha256(preview_key.encode("utf-8")).hexdigest()[:20]
+                    content_id = "trend-" + fingerprint[:20]
                     media_asset_id = form.get("media_asset_id", [""])[0]
                     privacy_level = form.get("privacy_level", [""])[0]
                     is_aigc = form.get("is_aigc", [""])[0] == "1"

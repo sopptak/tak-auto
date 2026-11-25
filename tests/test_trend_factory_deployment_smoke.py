@@ -60,6 +60,21 @@ class TrendFactoryDeploymentSmokeTests(unittest.TestCase):
         self.assertEqual(validate_health(free, queue_only=True), [])
         self.assertTrue(validate_health(free))
 
+    def test_free_server_can_require_postgres_draft_readiness(self):
+        postgres = dict(self.healthy, ready=False, storage_persistent=False,
+                        storage_mode="ephemeral_fallback", queue_backend="postgres", queue_ready=True)
+        for draft_fields in ({}, {"draft_backend": "file", "drafts_persistent": True},
+                             {"draft_backend": "postgres", "drafts_persistent": False}):
+            with self.subTest(draft_fields=draft_fields):
+                self.assertIn(
+                    "PostgreSQL draft storage is not ready.",
+                    validate_health(dict(postgres, **draft_fields), queue_only=True, require_postgres_drafts=True),
+                )
+        self.assertEqual(validate_health(
+            dict(postgres, draft_backend="postgres", drafts_persistent=True),
+            queue_only=True, require_postgres_drafts=True,
+        ), [])
+
     def test_queue_only_requires_real_postgres_and_keeps_safety_checks(self):
         free = {**self.healthy, "queue_backend": "postgres", "queue_ready": True}
         for key, value in (("queue_backend", "file"), ("queue_ready", 1),
