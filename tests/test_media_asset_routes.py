@@ -82,6 +82,56 @@ class MediaAssetRouteTests(unittest.TestCase):
             self.assertNotIn(b"broken data", invalid.exception.read())
             invalid.exception.close()
 
+    def test_draft_restore_round_trip_preserves_review_history_and_refuses_overwrite(self):
+        source = self.data_dir / "previews.json"
+        backup = [{
+            "keyword": "복구할 주제",
+            "blog": {"title": "수정한 제목", "body": "원고"},
+            "editorial_history": [{"revision_id": "rev-1", "before": "이전", "after": "이후"}],
+        }]
+        request = Request(
+            self.base_url + "/previews/restore",
+            data=json.dumps(backup, ensure_ascii=False).encode("utf-8"),
+            headers={"Authorization": self.auth, "Content-Type": "application/json",
+                     "Origin": "https://tak-auto.example.test"},
+        )
+        with patch.object(app, "PREVIEW_PATH", source), \
+                patch.object(app, "open_publishing_queue") as open_queue:
+            with urlopen(request, timeout=5) as reply:
+                self.assertEqual(reply.status, 201)
+                self.assertEqual(json.load(reply), {"restored": 1})
+            download = Request(self.base_url + "/previews/backup", headers={"Authorization": self.auth})
+            with urlopen(download, timeout=5) as reply:
+                self.assertEqual(json.load(reply), backup)
+            previous = source.read_bytes()
+            with self.assertRaises(HTTPError) as exists:
+                urlopen(request, timeout=5)
+            self.assertEqual(exists.exception.code, 409)
+            exists.exception.close()
+            self.assertEqual(source.read_bytes(), previous)
+            open_queue.assert_not_called()
+
+    def test_draft_restore_rejects_unauthorized_and_malformed_input(self):
+        source = self.data_dir / "previews.json"
+        valid_shape_bad_render = b'[{"keyword":"broken","blog":{},"shorts":[1]}]'
+        url = self.base_url + "/previews/restore"
+        valid_origin = "https://tak-auto.example.test"
+        common = {"Authorization": self.auth, "Content-Type": "application/json", "Origin": valid_origin}
+        cases = (
+            (401, b"", {"Origin": valid_origin}),
+            (403, b"", {**common, "Origin": "https://wrong.example.test"}),
+            (400, b'{"not":"a backup"}', common),
+            (400, valid_shape_bad_render, common),
+        )
+        with patch.object(app, "PREVIEW_PATH", source):
+            for expected, body, headers in cases:
+                with self.subTest(status=expected):
+                    with self.assertRaises(HTTPError) as rejected:
+                        urlopen(Request(url, data=body, headers=headers), timeout=5)
+                    self.assertEqual(rejected.exception.code, expected)
+                    rejected.exception.close()
+                    self.assertFalse(source.exists())
+
     def _upload(self, *, authorization=True, origin="https://tak-auto.example.test",
                 content_type="video/mp4", body=None):
         payload = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 128 if body is None else body

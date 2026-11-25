@@ -163,19 +163,29 @@ def _read_json(path: Path, default):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+_MAX_PREVIEW_BACKUP_BYTES = 16 * 1024 * 1024
+
+
+def _parse_preview_backup(original: str) -> list[dict]:
+    try:
+        previews = json.loads(original)
+    except (ValueError, RecursionError):
+        raise ValueError("초안 백업의 JSON을 확인할 수 없습니다.") from None
+    if not isinstance(previews, list) or not all(isinstance(preview, dict) for preview in previews):
+        raise ValueError("초안 백업 파일의 형식이 올바르지 않습니다.")
+    return previews
+
+
 def _read_preview_backup(path: Path) -> str:
-    max_bytes = 16 * 1024 * 1024
     with _JSON_REPLACE_LOCK, path.open("rb") as source:
-        raw = source.read(max_bytes + 1)
-    if len(raw) > max_bytes:
+        raw = source.read(_MAX_PREVIEW_BACKUP_BYTES + 1)
+    if len(raw) > _MAX_PREVIEW_BACKUP_BYTES:
         raise ValueError("초안 백업이 16MiB 제한을 초과했습니다.")
     try:
         original = raw.decode("utf-8")
-        previews = json.loads(original)
-    except (ValueError, RecursionError):
-        raise ValueError("원본 초안 파일의 JSON을 확인할 수 없습니다.") from None
-    if not isinstance(previews, list) or not all(isinstance(preview, dict) for preview in previews):
-        raise ValueError("원본 초안 파일의 형식이 올바르지 않습니다.")
+    except UnicodeDecodeError:
+        raise ValueError("초안 백업 파일은 UTF-8이어야 합니다.") from None
+    _parse_preview_backup(original)
     return original
 
 
@@ -1508,6 +1518,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {media_upload_html}
 <h2>생성한 콘텐츠 패키지 {len(previews)}개</h2>
 {'<p><a href="/previews/backup">초안 JSON 백업 내려받기</a></p>' if previews else ''}
+{'' if previews else '<p><label>초안 백업 JSON <input type="file" id="preview-backup-file" accept=".json,application/json"></label> <button type="button" id="restore-preview-backup">초안 복구</button></p><p id="preview-restore-result" class="meta" role="status"></p>'}
 {''.join(preview_cards) or '<p>트렌드를 선택해 콘텐츠 패키지를 생성하세요.</p>'}
 {queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}
 </main><script>
@@ -1518,6 +1529,28 @@ document.querySelectorAll('form[action="/discover"], form[action="/generate"], f
     const submitButton = form.querySelector('button[type="submit"]');
     if (submitButton) {{ submitButton.disabled = true; submitButton.textContent = "요청 중..."; }}
   }});
+}});
+const restorePreview = document.getElementById("restore-preview-backup");
+if (restorePreview) restorePreview.addEventListener("click", async () => {{
+  const file = document.getElementById("preview-backup-file").files[0];
+  const result = document.getElementById("preview-restore-result");
+  if (!file || file.size > {_MAX_PREVIEW_BACKUP_BYTES}) {{
+    result.textContent = "16MiB 이하의 초안 백업 파일을 선택하세요.";
+    return;
+  }}
+  restorePreview.disabled = true;
+  try {{
+    const response = await fetch("/previews/restore", {{
+      method: "POST", credentials: "same-origin",
+      headers: {{ "Content-Type": "application/json" }}, body: file
+    }});
+    const payload = await response.json().catch(() => ({{}}));
+    if (!response.ok) throw new Error(payload.error || "초안을 복구하지 못했습니다.");
+    window.location.reload();
+  }} catch (error) {{
+    result.textContent = error.message;
+    restorePreview.disabled = false;
+  }}
 }});
 document.addEventListener("click", async (event) => {{
   const button = event.target.closest("button.copy");
@@ -1868,8 +1901,61 @@ def create_handler():
                 return False
             return True
 
+        def _restore_preview_backup(self):
+            def respond(payload, status):
+                self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
+
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                respond({"error": "JSON 파일만 복구할 수 있습니다."}, 415)
+                return
+            try:
+                length = _request_body_content_length(self.headers)
+                if length > _MAX_PREVIEW_BACKUP_BYTES:
+                    raise OverflowError
+                previews = _parse_preview_backup(_read_utf8_request_body(self.rfile, length))
+                if not previews or any(
+                    not isinstance(preview.get("keyword"), str) or not preview["keyword"].strip()
+                    or not isinstance(preview.get("blog"), dict) for preview in previews
+                ):
+                    raise ValueError("복구할 콘텐츠 초안이 올바르지 않습니다.")
+            except OverflowError:
+                respond({"error": "초안 백업이 16MiB 제한을 초과했습니다."}, 413)
+                return
+            except ValueError as error:
+                respond({"error": str(error)}, 400)
+                return
+
+            # State-changing requests already hold STATE_MUTATION_LOCK.
+            try:
+                previous = _parse_preview_backup(_read_preview_backup(PREVIEW_PATH))
+            except FileNotFoundError:
+                previous = []
+            except (ValueError, OSError):
+                respond({"error": "현재 초안 파일 상태를 확인할 수 없습니다."}, 409)
+                return
+            if previous:
+                respond({"error": "저장된 초안이 있어 백업을 덮어쓸 수 없습니다."}, 409)
+                return
+            try:
+                _page({}, previews, connection_checks={})
+            except (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError):
+                respond({"error": "화면에 표시할 수 없는 초안이 백업에 포함되어 있습니다."}, 400)
+                return
+            except OSError:
+                respond({"error": "초안 복구를 준비하지 못했습니다."}, 503)
+                return
+            try:
+                _write_json(PREVIEW_PATH, previews)
+            except (OSError, ValueError):
+                respond({"error": "복구한 초안을 저장하지 못했습니다."}, 507)
+                return
+            respond({"restored": len(previews)}, 201)
+
         def _do_post_impl(self, *, request_security_checked: bool = False):
             if not request_security_checked and not self._validate_post_security():
+                return
+            if urlparse(self.path).path == "/previews/restore":
+                self._restore_preview_backup()
                 return
             if urlparse(self.path).path == "/media/assets/upload":
                 try:
