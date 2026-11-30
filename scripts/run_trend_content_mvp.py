@@ -179,8 +179,8 @@ def _same_origin(
     # The configured public URL is authoritative behind a reverse proxy: the
     # proxy may rewrite Host or append a default port before this handler sees it.
     configured_origin = _origin_key(trusted_public_url, allow_root_path=True) if trusted_public_url.strip() else None
-    if configured_origin is not None:
-        return supplied_origin == configured_origin
+    if configured_origin is not None and supplied_origin == configured_origin:
+        return True
 
     try:
         request_host = urlparse(f"//{host}")
@@ -197,6 +197,10 @@ def _same_origin(
     # an HTTPS forwarded-proto header. Restrict this exception to loopback hosts.
     expected_scheme = "http" if is_loopback else (forwarded_proto or "https").split(",")[0].strip().lower()
     expected_origin = _origin_key(f"{expected_scheme}://{host}")
+    # Render and other reverse proxies may expose the browser-facing hostname
+    # through Host even when the configured canonical URL differs (for example
+    # during a domain alias transition). Accept that request origin as a second
+    # same-origin proof; arbitrary cross-origin values still fail this check.
     return expected_origin is not None and supplied_origin == expected_origin
 
 
@@ -1585,6 +1589,7 @@ def _page(
     import_shorts = escape(str(import_values.get("shorts_body", [""])[0]))
     if connection_checks is None:
         connection_checks = _read_connection_checks()
+    data_storage_persistent = bool(_health_payload().get("storage_persistent"))
     oauth_connections, oauth_storage_error = _read_oauth_connections()
     oauth_setup = _oauth_setup_statuses(oauth_storage_error)
     media_assets = _list_media_assets()
@@ -1888,7 +1893,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p class="free-only">무료 1단계: <a href="#scout-trends" style="color:#d4def0">후보 수집</a> → 요청문 복사·Perplexity에서 공식 원문 확인 → <a href="#free-import" style="color:#d4def0">답변 저장</a> → <a href="#saved-drafts" style="color:#d4def0">원고 검토·복사</a></p>
 <p class="stage-two"><a href="/performance" style="color:#d4def0">📈 전체 콘텐츠 성과 대시보드</a> · <a href="/performance/insights" style="color:#d4def0">성과 인사이트</a></p>
 <div>마지막 조사: {generated} · 모델: {escape(str(report.get('model', '미연결')))}</div>
-{"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE else ""}</header>
+{"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
 <section class="toolbar" id="scout-trends"><h2>탁스카우트 트렌드</h2>
 <form method="post" action="/scout/refresh"><button type="submit">탁스카우트 최신 후보 수집</button></form>
