@@ -1930,6 +1930,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p id="free-import-status" class="meta" role="status"></p>
 <label>원고 제목 <input name="title" maxlength="200" value="{import_title}" required></label>
 <label>확인한 공식 원문 URL <input name="source_url" type="url" value="{import_source}" required></label>
+<p class="meta">Google 뉴스 중계 링크가 후보에 표시됐다면, 중계 링크 대신 직접 확인한 언론사 원문 URL을 입력하세요.</p>
 <label>Perplexity 답변 전체 <textarea name="combined_body" maxlength="16000" rows="8" placeholder="요청문이 요구한 블로그 원고와 60초 쇼츠 대본이 포함된 답변 전체를 붙여 넣으세요.">{import_combined}</textarea></label>
 <details{" open" if import_blog or import_shorts else ""}><summary>원고를 따로 붙여넣기 (선택)</summary>
 <label>블로그 원고 <textarea name="blog_body" maxlength="8000" rows="8">{import_blog}</textarea></label>
