@@ -92,6 +92,60 @@ class TrendContentHealthTests(unittest.TestCase):
         self.assertEqual(payload["storage_mode"], "ephemeral_fallback")
         self.assertFalse(payload["ready"])
 
+    def test_postgres_documents_are_reported_as_durable_storage(self):
+        environ = {
+            "TAK_AUTO_DATA_BACKEND": "postgres",
+            "TAK_AUTO_QUEUE_BACKEND": "postgres",
+            "TAK_AUTO_QUEUE_DSN": "test-private-database-string",
+            "TAK_WEB_USERNAME": "operator",
+            "TAK_WEB_PASSWORD": "configured",
+            "TAK_SCOUT_PERPLEXITY_API_KEY": "configured",
+        }
+        with (
+            patch.object(run_trend_content_mvp, "USING_EPHEMERAL_STORAGE", True),
+            patch.object(run_trend_content_mvp, "open_publishing_queue") as open_queue,
+            patch.object(run_trend_content_mvp, "_document_store") as documents,
+        ):
+            open_queue.return_value.storage_ready.return_value = True
+            documents.return_value.ready.return_value = True
+            payload = _health_payload(environ)
+        self.assertTrue(payload["storage_persistent"])
+        self.assertTrue(payload["documents_ready"])
+        self.assertTrue(payload["queue_ready"])
+        self.assertEqual(payload["storage_mode"], "postgres")
+        self.assertTrue(payload["ready"])
+        documents.return_value.ready.assert_called_once()
+
+    def test_postgres_document_outage_blocks_readiness_without_fallback(self):
+        environ = {
+            "TAK_AUTO_DATA_BACKEND": "postgres",
+            "TAK_WEB_USERNAME": "operator",
+            "TAK_WEB_PASSWORD": "configured",
+            "TAK_AUTO_FREE_MODE": "true",
+        }
+        with (
+            patch.object(run_trend_content_mvp, "USING_EPHEMERAL_STORAGE", False),
+            patch.object(run_trend_content_mvp, "_document_store") as documents,
+        ):
+            documents.return_value.ready.return_value = False
+            payload = _health_payload(environ)
+        self.assertFalse(payload["storage_persistent"])
+        self.assertFalse(payload["documents_ready"])
+        self.assertFalse(payload["ready"])
+        self.assertEqual(payload["storage_mode"], "postgres_unavailable")
+
+    def test_unknown_document_backend_is_not_reported_ready(self):
+        with patch.object(run_trend_content_mvp, "USING_EPHEMERAL_STORAGE", False):
+            payload = _health_payload({
+                "TAK_AUTO_DATA_BACKEND": "unknown",
+                "TAK_WEB_USERNAME": "operator",
+                "TAK_WEB_PASSWORD": "configured",
+                "TAK_SCOUT_PERPLEXITY_API_KEY": "configured",
+            })
+        self.assertFalse(payload["storage_persistent"])
+        self.assertEqual(payload["storage_mode"], "invalid")
+        self.assertFalse(payload["ready"])
+
     def test_whitespace_only_secrets_do_not_report_service_ready(self):
         environ = {
             "TAK_SCOUT_PERPLEXITY_API_KEY": "   ",

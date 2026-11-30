@@ -15,6 +15,20 @@ from scripts import run_trend_content_mvp
 
 
 class TrendContentQueueRouteTests(unittest.TestCase):
+    def test_same_origin_accepts_proxy_host_when_canonical_url_is_stale(self):
+        self.assertTrue(run_trend_content_mvp._same_origin(
+            "https://alias.example.test", "alias.example.test", "https",
+            "https://tak-auto.example.test",
+        ))
+        self.assertTrue(run_trend_content_mvp._same_origin(
+            "https://tak-auto.example.test", "alias.example.test", "https",
+            "https://tak-auto.example.test",
+        ))
+        self.assertFalse(run_trend_content_mvp._same_origin(
+            "https://evil.example", "alias.example.test", "https",
+            "https://tak-auto.example.test",
+        ))
+
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
