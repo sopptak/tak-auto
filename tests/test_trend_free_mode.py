@@ -315,7 +315,7 @@ class FreeModeTests(unittest.TestCase):
                         self.assertEqual(opaque_response.status, 200)
                     cloud_headers = {
                         "Origin": "null", "Content-Type": "application/x-www-form-urlencoded",
-                        "Host": "tak-auto.example.test", "X-Forwarded-Proto": "https",
+                        "Host": "internal.render.local", "X-Forwarded-Proto": "http",
                     }
                     with patch.dict("os.environ", {"TAK_AUTO_PUBLIC_URL": "https://tak-auto.example.test"}), \
                             patch.object(app.ipaddress, "ip_address", side_effect=ValueError):
@@ -330,14 +330,14 @@ class FreeModeTests(unittest.TestCase):
                             urlopen(bad_cloud_request, timeout=5)
                         self.assertEqual(bad_cloud.exception.code, 403)
                         bad_cloud.exception.close()
-                        evil_cloud_request = Request(
+                        evil_origin_request = Request(
                             origin + "/perplexity/import", data=urlencode(opaque_form).encode(),
-                            headers={**cloud_headers, "Host": "evil.example"},
+                            headers={**cloud_headers, "Origin": "https://evil.example"},
                         )
-                        with self.assertRaises(HTTPError) as evil_cloud:
-                            urlopen(evil_cloud_request, timeout=5)
-                        self.assertEqual(evil_cloud.exception.code, 403)
-                        evil_cloud.exception.close()
+                        with self.assertRaises(HTTPError) as evil_origin:
+                            urlopen(evil_origin_request, timeout=5)
+                        self.assertEqual(evil_origin.exception.code, 403)
+                        evil_origin.exception.close()
                     for bad_origin, bad_token in (("null", "wrong-token"), ("https://evil.example", app._LOCAL_CSRF_TOKEN)):
                         with self.subTest(origin=bad_origin):
                             denied_form = {**opaque_form, "_tak_csrf": bad_token}

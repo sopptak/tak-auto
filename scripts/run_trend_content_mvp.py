@@ -204,23 +204,6 @@ def _same_origin(
     return expected_origin is not None and supplied_origin == expected_origin
 
 
-def _same_public_host(host: str, trusted_public_url: str) -> bool:
-    """Confirm an opaque-origin request arrived at the configured public host."""
-    configured = _origin_key(trusted_public_url, allow_root_path=True)
-    try:
-        parsed_host = urlparse(f"//{host}")
-        hostname = (parsed_host.hostname or "").lower().rstrip(".")
-        port = parsed_host.port
-    except ValueError:
-        return False
-    if configured is None or not hostname or hostname != configured[1]:
-        return False
-    # Opaque origins carry no scheme. Require the configured hostname and, when
-    # explicitly supplied, its port; the unpredictable page token supplies the
-    # remaining same-page proof without depending on proxy scheme headers.
-    return port is None or port == configured[2]
-
-
 def _read_json(path: Path, default):
     document_key = _content_document_key(path)
     data_backend = os.getenv("TAK_AUTO_DATA_BACKEND", "file").strip().lower()
@@ -2339,26 +2322,14 @@ def create_handler():
             forwarded_proto = self.headers.get("X-Forwarded-Proto", "http")
             public_url = os.getenv("TAK_AUTO_PUBLIC_URL", "")
             if not _same_origin(origin, host, forwarded_proto, public_url):
-                if not self._valid_local_null_origin(origin, host) and not self._valid_public_null_origin(
-                    origin, host, forwarded_proto, public_url,
-                ):
+                if not self._valid_opaque_origin_with_csrf(origin):
                     self._respond(_page(_read_json(TREND_PATH, {}), [], "허용되지 않은 출처의 요청입니다."), 403)
                     return False
             return True
 
-        def _valid_local_null_origin(self, origin: str, host: str) -> bool:
-            """Allow the local browser bridge's opaque origin with a page token."""
-            try:
-                client_is_loopback = ipaddress.ip_address(self.client_address[0]).is_loopback
-            except ValueError:
-                client_is_loopback = False
-            if origin != "null" or not _free_mode() or not _loopback_request_host(host) or not client_is_loopback:
-                return False
-            return self._valid_page_csrf_token()
-
-        def _valid_public_null_origin(self, origin: str, host: str, forwarded_proto: str, public_url: str) -> bool:
-            """Allow opaque browser origins only for the configured host and a page CSRF token."""
-            if origin != "null" or not _same_public_host(host, public_url):
+        def _valid_opaque_origin_with_csrf(self, origin: str) -> bool:
+            """Allow an opaque browser origin only when it carries this page's CSRF token."""
+            if origin != "null":
                 return False
             return self._valid_page_csrf_token()
 
