@@ -493,10 +493,11 @@ def _scout_trends(raw: str, previous: dict) -> dict:
         title, summary = title.strip()[:200], summary.strip()[:1200]
         if not title or len(summary) < 12:
             continue
+        category = _scout_category_label(row.get("category"))
         seen.add(url)
         items.append({
             "keyword": title, "summary": summary, "source_urls": [url], "key_points": [summary],
-            "category": "탁스카우트", "origin": "tak-scout",
+            "category": category, "origin": "tak-scout",
             "source_name": str(row.get("source_name") or "수집 피드")[:100],
             "published_at": str(row.get("published_at") or "")[:64],
         })
@@ -510,6 +511,17 @@ def _scout_trends(raw: str, previous: dict) -> dict:
         **previous, "model": "tak-scout", "researched_at": generated_at[:64] if isinstance(generated_at, str) else "",
         "trends": (items + kept)[:20],
     }
+
+
+def _scout_category_label(value: object) -> str:
+    """Preserve TAK SCOUT's topic category and translate its known feed labels."""
+    raw = str(value or "").strip()[:80]
+    labels = {
+        "finance": "금융", "tech": "기술", "general": "종합",
+        "business": "경제", "science": "과학", "entertainment": "연예",
+        "health": "건강", "sports": "스포츠",
+    }
+    return labels.get(raw.casefold(), raw or "탁스카우트")
 
 
 def _scout_age_warning(item: dict, *, now: datetime | None = None) -> str:

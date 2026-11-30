@@ -227,9 +227,10 @@ class FreeModeTests(unittest.TestCase):
                     with patch.object(app, "collect_all", return_value=([fresh], [])):
                         post("/scout/refresh", {})
                     self.assertIn("오늘 수집한 주제", app._read_json(app.TREND_PATH, {})["trends"][0]["keyword"])
+                    self.assertEqual(app._read_json(app.TREND_PATH, {})["trends"][0]["category"], "종합")
                     scout_pack = {"generated_at": "2026-11-26T00:00:00Z", "candidates": [
                         {"title": "탁스카우트 검증 주제", "summary": "수집 피드에 포함된 원본 요약입니다.",
-                         "source_url": "https://example.com/scout", "source_name": "검증 피드",
+                         "source_url": "https://example.com/scout", "source_name": "검증 피드", "category": "tech",
                          "published_at": datetime.now(timezone.utc).isoformat()},
                         {"title": "지난 주 소식", "summary": "날짜 확인을 요구할 충분한 길이의 원본 요약입니다.",
                          "source_url": "https://example.com/old", "source_name": "검증 피드",
@@ -241,6 +242,7 @@ class FreeModeTests(unittest.TestCase):
                     scout_path.write_text(json.dumps(scout_pack), encoding="utf-8")
                     with patch.dict("os.environ", {"TAK_SCOUT_DAILY_PACK": str(scout_path)}):
                         html = post("/scout/import", {})
+                    self.assertEqual(app._read_json(app.TREND_PATH, {})["trends"][0]["category"], "기술")
                     self.assertIn('<body class="free-mode">', html)
                     self.assertIn('.free-mode .stage-two{display:none}', html)
                     self.assertIn('href="#free-import"', html)
