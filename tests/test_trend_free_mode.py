@@ -322,6 +322,16 @@ class FreeModeTests(unittest.TestCase):
                                                     "combined_body": combined, "blog_body": pasted_blog})
                     self.assertEqual(mixed_input.exception.code, 400)
                     mixed_input.exception.close()
+                    with self.assertRaises(HTTPError) as malformed_answer:
+                        post("/perplexity/import", {"title": "원고 <script>alert(1)</script>",
+                                                    "source_url": "https://example.com/official",
+                                                    "combined_body": "블로그 원고\n초안 <script>alert(2)</script>"})
+                    self.assertEqual(malformed_answer.exception.code, 400)
+                    retry_page = malformed_answer.exception.read().decode("utf-8")
+                    malformed_answer.exception.close()
+                    self.assertIn('value="원고 &lt;script&gt;alert(1)&lt;/script&gt;"', retry_page)
+                    self.assertIn("초안 &lt;script&gt;alert(2)&lt;/script&gt;", retry_page)
+                    self.assertNotIn("초안 <script>", retry_page)
                     post("/scout/edit", {"preview_index": "0", "target": "blog.body",
                                          "base_hash": hashlib.sha256(pasted_blog.strip().encode()).hexdigest(),
                                          "body": "원문 확인 후 수정한 블로그 원고"})

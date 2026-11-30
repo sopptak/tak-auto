@@ -1519,8 +1519,15 @@ class _CSPNonceHTML(str):
 def _page(
     report: dict | None, previews: list[dict], error: str = "",
     queue_snapshot: dict | None = None, connection_checks: dict | None = None,
+    import_values: dict | None = None,
 ) -> _CSPNonceHTML:
     script_nonce = secrets.token_urlsafe(18)
+    import_values = import_values or {}
+    import_title = escape(str(import_values.get("title", [""])[0]), quote=True)
+    import_source = escape(str(import_values.get("source_url", [""])[0]), quote=True)
+    import_combined = escape(str(import_values.get("combined_body", [""])[0]))
+    import_blog = escape(str(import_values.get("blog_body", [""])[0]))
+    import_shorts = escape(str(import_values.get("shorts_body", [""])[0]))
     if connection_checks is None:
         connection_checks = _read_connection_checks()
     oauth_connections, oauth_storage_error = _read_oauth_connections()
@@ -1833,12 +1840,12 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <section class="toolbar" id="free-import"><h2>무료 Perplexity 원고 가져오기</h2>
 <p>Perplexity 무료 웹 검색에서 만든 블로그 원고와 쇼츠 대본을 붙여넣어 보관합니다. 원문 URL을 직접 확인한 뒤 입력하세요. 이 화면은 Perplexity API를 호출하지 않습니다.</p>
 <form method="post" action="/perplexity/import">
-<label>원고 제목 <input name="title" maxlength="200" required></label>
-<label>확인한 원문 URL <input name="source_url" type="url" required></label>
-<label>Perplexity 답변 전체 <textarea name="combined_body" maxlength="16000" rows="12" placeholder="블로그 원고&#10;...&#10;60초 쇼츠 대본&#10;..."></textarea></label>
-<details><summary>블로그와 쇼츠를 따로 붙여넣기</summary>
-<label>블로그 원고 <textarea name="blog_body" maxlength="8000" rows="8"></textarea></label>
-<label>쇼츠 대본 <textarea name="shorts_body" maxlength="8000" rows="8"></textarea></label></details>
+<label>원고 제목 <input name="title" maxlength="200" value="{import_title}" required></label>
+<label>확인한 원문 URL <input name="source_url" type="url" value="{import_source}" required></label>
+<label>Perplexity 답변 전체 <textarea name="combined_body" maxlength="16000" rows="12" placeholder="블로그 원고&#10;...&#10;60초 쇼츠 대본&#10;...">{import_combined}</textarea></label>
+<details{" open" if import_blog or import_shorts else ""}><summary>블로그와 쇼츠를 따로 붙여넣기</summary>
+<label>블로그 원고 <textarea name="blog_body" maxlength="8000" rows="8">{import_blog}</textarea></label>
+<label>쇼츠 대본 <textarea name="shorts_body" maxlength="8000" rows="8">{import_shorts}</textarea></label></details>
 <p class="meta">전체 답변을 붙여넣거나 두 칸에 따로 입력하세요. 원문 URL은 공식 자료를 확인해 입력합니다.</p>
 <button type="submit">미승인 초안으로 저장</button></form></section>
 <section class="toolbar"><h2>자료 직접 입력 · 무료</h2>
@@ -2641,7 +2648,8 @@ def create_handler():
             except Exception as error:
                 # Never print request credentials or full exception payloads into the page.
                 message = str(error) if isinstance(error, (ValueError, RuntimeError)) else type(error).__name__
-                self._respond(_page(report, previews, message, queue.snapshot()), 400)
+                retained = form if self.path == "/perplexity/import" and isinstance(error, ValueError) else None
+                self._respond(_page(report, previews, message, queue.snapshot(), import_values=retained), 400)
 
         def log_message(self, _format, *_args):
             return
