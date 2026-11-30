@@ -1162,6 +1162,9 @@ def _refresh_preview_editorial_checks(preview: dict) -> None:
     if preview.get("content_model") == "perplexity-free-paste":
         preview["claim_coverage"] = _evaluate_claim_citation_coverage(preview, preview.get("source_urls") or [])
         return
+    if preview.get("content_model") == "tak-scout-template":
+        preview["claim_coverage"] = _evaluate_claim_citation_coverage(preview, preview.get("source_urls") or [])
+        return
     shorts = preview.get("shorts") or []
     package = {
         "blog": preview.get("blog") or {},
@@ -1267,7 +1270,7 @@ def _make_scout_preview(item: dict, report: dict, knowledge: KnowledgeRecord) ->
     return {
         "keyword": title, "knowledge_id": knowledge.id, "created_at": utc_now(),
         "status": "preview_only_not_approved", "content_model": "tak-scout-template",
-        "warning": "탁스카우트 수집 요약 기반입니다. 수동 게시 전에 원문과 최신성을 확인하고, 외국어 요약은 번역을 검토하세요."
+        "warning": "탁스카우트 RSS 제목·요약을 보관하는 짧은 검토 메모입니다. 긴 블로그 원고나 완성된 쇼츠 대본이 아닙니다. 무료 Perplexity 요청문으로 상세 원고를 작성하세요. 수동 게시 전에 원문과 최신성을 확인하고, 외국어 요약은 번역을 검토하세요."
                    + relay_warning + (" " + age_warning if age_warning else ""),
         "blog": blog, "shorts": [short], "source_urls": [source],
         "quality_report": quality, "claim_coverage": coverage,

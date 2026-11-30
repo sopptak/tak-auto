@@ -48,6 +48,8 @@ class FreeModeTests(unittest.TestCase):
                 "source_name": "Google News", "published_at": "2026-11-27T00:00:00+00:00", "origin": "tak-scout"}
         preview = app._make_scout_preview(item, {}, SimpleNamespace(title="기사 제목", id="knowledge-1"))
         self.assertIn("중계 링크", preview["warning"])
+        self.assertIn("짧은 검토 메모", preview["warning"])
+        self.assertIn("긴 블로그 원고나 완성된 쇼츠 대본이 아닙니다", preview["warning"])
         self.assertEqual(preview["status"], "preview_only_not_approved")
 
     def test_free_perplexity_prompt_uses_https_scout_lead(self):
