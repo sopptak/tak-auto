@@ -510,13 +510,13 @@ def _same_preview_topic(existing: dict, incoming: dict) -> bool:
 def _split_pasted_draft(text: str) -> tuple[str, str]:
     """Split a copied Perplexity answer at explicit blog and Shorts headings."""
     heading = re.compile(
-        r"^[ \t]{0,3}(?:#{1,6}[ \t]*)?"
-        r"(?P<section>블로그[ \t]*(?:원고|글)|(?:60[ \t]*초[ \t]*)?쇼츠[ \t]*대본)"
-        r"[ \t]*[:：]?[ \t]*$", re.MULTILINE,
+        r"^[ \t]{0,3}(?:#{1,6}[ \t]*)?(?:\*\*[ \t]*)?"
+        r"(?P<section>블로그[ \t]*(?:원고|글|포스트)|(?:60[ \t]*초[ \t]*)?쇼츠[ \t]*(?:대본|스크립트))"
+        r"(?:[ \t]*\*\*)?[ \t]*[:：]?[ \t]*$", re.MULTILINE | re.IGNORECASE,
     )
     matches = list(heading.finditer(text))
     if len(matches) != 2 or not matches[0].group("section").startswith("블로그") or "쇼츠" not in matches[1].group("section"):
-        raise ValueError("통합 원고에 '블로그 원고'와 '60초 쇼츠 대본' 제목을 순서대로 한 번씩 넣으세요.")
+        raise ValueError("통합 원고에 '블로그 원고'와 '60초 쇼츠 대본' 제목을 순서대로 한 번씩 넣으세요. 제목은 굵게 표시해도 됩니다.")
     blog = text[matches[0].end():matches[1].start()].strip()
     shorts = text[matches[1].end():].strip()
     return blog, shorts
@@ -535,7 +535,9 @@ def _free_perplexity_prompt(item: dict) -> str:
         "후보 제목과 링크는 조사 단서일 뿐입니다. 공식 원문을 찾아 발표 날짜와 핵심 사실을 확인하고, "
         "확인되지 않은 내용은 쓰지 마세요. 계획을 완료된 사실처럼 표현하지 마세요. "
         "공식 원문을 확인할 수 없으면 원고 대신 그 이유를 알려 주세요.\n\n"
-        "출력 형식:\n## 블로그 원고\n제목과 소제목 3개, 본문 700자 이상. "
+        "출력 형식은 아래 제목을 그대로 사용해 주세요. 제목 앞뒤에 굵게 표시(**)해도 됩니다. "
+        "다른 블로그/쇼츠 섹션 제목은 만들지 마세요.\n"
+        "## 블로그 원고\n제목과 소제목 3개, 본문 700자 이상. "
         "마지막에 확인한 공식 원문 URL과 발표 날짜를 적어 주세요.\n"
         "## 60초 쇼츠 대본\n6개 장면마다 시간, 화면, 자막, 내레이션을 적어 주세요. "
         "추측과 출처 없는 통계는 제외해 주세요."
