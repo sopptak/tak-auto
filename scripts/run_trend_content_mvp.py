@@ -1852,11 +1852,12 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p id="free-import-status" class="meta" role="status"></p>
 <label>원고 제목 <input name="title" maxlength="200" value="{import_title}" required></label>
 <label>확인한 원문 URL <input name="source_url" type="url" value="{import_source}" required></label>
+<p class="meta">입력 방법은 하나만 선택하세요. 답변 전체를 한 칸에 붙여넣거나, 아래를 펼쳐 블로그와 쇼츠를 각각 입력합니다.</p>
 <label>Perplexity 답변 전체 <textarea name="combined_body" maxlength="16000" rows="12" placeholder="블로그 원고&#10;...&#10;60초 쇼츠 대본&#10;...">{import_combined}</textarea></label>
 <details{" open" if import_blog or import_shorts else ""}><summary>블로그와 쇼츠를 따로 붙여넣기</summary>
 <label>블로그 원고 <textarea name="blog_body" maxlength="8000" rows="8">{import_blog}</textarea></label>
 <label>쇼츠 대본 <textarea name="shorts_body" maxlength="8000" rows="8">{import_shorts}</textarea></label></details>
-<p class="meta">전체 답변을 붙여넣거나 두 칸에 따로 입력하세요. 원문 URL은 공식 자료를 확인해 입력합니다.</p>
+<p class="meta">저장 뒤에도 초안은 미승인 상태입니다. 원문과 날짜를 확인하고 검토한 뒤 직접 복사해 게시하세요.</p>
 <button type="submit">미승인 초안으로 저장</button></form></section>
 <section class="toolbar"><h2>자료 직접 입력 · 무료</h2>
 <p>{"무료 모드: 외부 AI 요청 없이 템플릿 초안을 만듭니다." if _free_mode() else "현재 AI 모드: 조사·생성·자동 수정은 API 이용료가 발생할 수 있습니다."}</p>
@@ -1903,6 +1904,15 @@ document.querySelectorAll('form[action="/discover"], form[action="/generate"], f
     const submitButton = form.querySelector('button[type="submit"]');
     if (submitButton) {{ submitButton.disabled = true; submitButton.textContent = "요청 중..."; }}
   }});
+}});
+const importForm = document.querySelector('form[action="/perplexity/import"]');
+importForm.addEventListener("submit", (event) => {{
+  const combined = importForm.elements.namedItem("combined_body").value.trim();
+  const separate = importForm.elements.namedItem("blog_body").value.trim() || importForm.elements.namedItem("shorts_body").value.trim();
+  if (combined && separate) {{
+    event.preventDefault();
+    document.getElementById("free-import-status").textContent = "입력 방식이 겹칩니다. 답변 전체 또는 개별 입력 중 하나만 남겨 주세요. 입력한 내용은 그대로 유지했습니다.";
+  }}
 }});
 document.addEventListener("click", (event) => {{
   const button = event.target.closest("button.prepare-import");

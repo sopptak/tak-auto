@@ -248,6 +248,8 @@ class FreeModeTests(unittest.TestCase):
                     self.assertIn("탁스카우트 검증 주제", html)
                     self.assertIn("요청문 복사", html)
                     self.assertIn("이 후보로 원고 저장 준비", html)
+                    self.assertIn("입력 방법은 하나만 선택하세요", html)
+                    self.assertIn("입력한 내용은 그대로 유지했습니다", html)
                     self.assertIn('data-import-source="https://example.com/scout"', html)
                     self.assertIn('form.elements.namedItem("source_url").value = button.dataset.importSource', html)
                     self.assertIn("공식 원문을 확인할 수 없으면", html)
