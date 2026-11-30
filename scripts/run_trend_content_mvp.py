@@ -204,12 +204,21 @@ def _same_origin(
     return expected_origin is not None and supplied_origin == expected_origin
 
 
-def _same_public_host(host: str, forwarded_proto: str, trusted_public_url: str) -> bool:
-    """Confirm a proxy request arrived at the configured public host."""
+def _same_public_host(host: str, trusted_public_url: str) -> bool:
+    """Confirm an opaque-origin request arrived at the configured public host."""
     configured = _origin_key(trusted_public_url, allow_root_path=True)
-    scheme = (forwarded_proto or "https").split(",", 1)[0].strip().lower()
-    request = _origin_key(f"{scheme}://{host}") if host else None
-    return configured is not None and request is not None and configured == request
+    try:
+        parsed_host = urlparse(f"//{host}")
+        hostname = (parsed_host.hostname or "").lower().rstrip(".")
+        port = parsed_host.port
+    except ValueError:
+        return False
+    if configured is None or not hostname or hostname != configured[1]:
+        return False
+    # Opaque origins carry no scheme. Require the configured hostname and, when
+    # explicitly supplied, its port; the unpredictable page token supplies the
+    # remaining same-page proof without depending on proxy scheme headers.
+    return port is None or port == configured[2]
 
 
 def _read_json(path: Path, default):
@@ -2349,7 +2358,7 @@ def create_handler():
 
         def _valid_public_null_origin(self, origin: str, host: str, forwarded_proto: str, public_url: str) -> bool:
             """Allow opaque browser origins only for the configured host and a page CSRF token."""
-            if origin != "null" or not _same_public_host(host, forwarded_proto, public_url):
+            if origin != "null" or not _same_public_host(host, public_url):
                 return False
             return self._valid_page_csrf_token()
 

@@ -370,6 +370,7 @@ class CloudWebSecurityTests(unittest.TestCase):
 
     def test_opaque_public_origin_requires_the_configured_proxy_host(self):
         from scripts.run_trend_content_mvp import _same_public_host
-        self.assertTrue(_same_public_host("tak.example.com", "https", "https://tak.example.com/"))
-        self.assertFalse(_same_public_host("evil.example", "https", "https://tak.example.com/"))
-        self.assertFalse(_same_public_host("tak.example.com", "http", "https://tak.example.com/"))
+        self.assertTrue(_same_public_host("tak.example.com", "https://tak.example.com/"))
+        self.assertTrue(_same_public_host("tak.example.com:443", "https://tak.example.com/"))
+        self.assertFalse(_same_public_host("evil.example", "https://tak.example.com/"))
+        self.assertFalse(_same_public_host("tak.example.com:444", "https://tak.example.com/"))
