@@ -38,6 +38,7 @@ from content_engine.publishing_connections import (
     verify_publishing_connection,
 )
 from content_engine.postgres_queue_store import open_publishing_queue, queue_backend
+from content_engine.postgres_document_store import DocumentStoreError, PostgresDocumentStore
 from content_engine.publishing_queue import QueueError, QueueStoreError, queue_dashboard
 from content_engine.publishing_queue_audit import audit_queue_file, audit_queue_snapshot, queue_audit_page
 from content_engine.performance_insight import load_insights, STATUS_ACCEPTED
@@ -200,9 +201,33 @@ def _same_origin(
 
 
 def _read_json(path: Path, default):
+    document_key = _content_document_key(path)
+    data_backend = os.getenv("TAK_AUTO_DATA_BACKEND", "file").strip().lower()
+    if document_key and data_backend == "postgres":
+        return _document_store(os.environ).read(document_key, default)
+    if document_key and data_backend != "file":
+        raise DocumentStoreError("지원하지 않는 클라우드 원고 저장 방식입니다.")
     if not path.exists():
         return default
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _content_document_key(path: Path) -> str | None:
+    resolved = path.resolve()
+    if resolved == TREND_PATH.resolve():
+        return "trends"
+    if resolved == PREVIEW_PATH.resolve():
+        return "previews"
+    return None
+
+
+def _document_store(environ=None) -> PostgresDocumentStore:
+    values = os.environ if environ is None else environ
+    return PostgresDocumentStore(
+        values.get("TAK_AUTO_DATA_DSN", "") or values.get("TAK_AUTO_QUEUE_DSN", ""),
+        ssl_root_cert=values.get("TAK_AUTO_DATA_SSL_ROOT_CERT", "").strip()
+        or values.get("TAK_AUTO_QUEUE_SSL_ROOT_CERT", "").strip() or "system",
+    )
 
 
 def _parse_content_length(value: object) -> int:
@@ -241,6 +266,13 @@ def _read_utf8_request_body(stream, length: int) -> str:
 
 def _write_json(path: Path, payload) -> None:
     """Durably replace a JSON file using a unique same-directory temporary file."""
+    document_key = _content_document_key(path)
+    data_backend = os.getenv("TAK_AUTO_DATA_BACKEND", "file").strip().lower()
+    if document_key and data_backend == "postgres":
+        _document_store(os.environ).write(document_key, payload)
+        return
+    if document_key and data_backend != "file":
+        raise DocumentStoreError("지원하지 않는 클라우드 원고 저장 방식입니다.")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_name = None
     try:
@@ -581,16 +613,34 @@ def _health_payload(environ=None) -> dict[str, object]:
             queue_ready = open_publishing_queue(QUEUE_PATH, values).storage_ready()
         except QueueStoreError:
             pass
+    data_backend = str(values.get("TAK_AUTO_DATA_BACKEND", "file")).strip().lower()
+    documents_ready = data_backend == "file"
+    if data_backend == "postgres":
+        try:
+            documents_ready = _document_store(values).ready()
+        except DocumentStoreError:
+            pass
+    storage_persistent = (
+        documents_ready if data_backend == "postgres"
+        else (not USING_EPHEMERAL_STORAGE if data_backend == "file" else False)
+    )
+    if data_backend == "postgres":
+        storage_mode = "postgres" if documents_ready else "postgres_unavailable"
+    elif data_backend == "file":
+        storage_mode = "persistent_disk" if not USING_EPHEMERAL_STORAGE else "ephemeral_fallback"
+    else:
+        storage_mode = "invalid"
     return {
         "status": "ok", "perplexity_configured": perplexity_ready,
         "generation_mode": "free_template" if _free_mode(values) else "perplexity",
         "web_auth_configured": auth_ready, "publishing_enabled": publishing_enabled,
         "publisher_adapter_configured": publisher_configured,
-        "storage_persistent": not USING_EPHEMERAL_STORAGE,
-        "storage_mode": "persistent_disk" if not USING_EPHEMERAL_STORAGE else "ephemeral_fallback",
+        "storage_persistent": storage_persistent,
+        "storage_mode": storage_mode,
         "queue_backend": backend if backend in {"file", "postgres"} else "invalid",
         "queue_ready": queue_ready,
-        "ready": (perplexity_ready or _free_mode(values)) and auth_ready and not USING_EPHEMERAL_STORAGE and queue_ready
+        "documents_ready": documents_ready,
+        "ready": (perplexity_ready or _free_mode(values)) and auth_ready and storage_persistent and queue_ready
         and (not publishing_enabled or publisher_configured),
         "revision": revision,
     }
