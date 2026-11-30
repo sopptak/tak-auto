@@ -7,6 +7,15 @@ from scripts.check_trend_factory_deployment import validate_health
 
 
 class FreeModeTests(unittest.TestCase):
+    def test_prepare_import_keeps_relay_link_out_of_verified_source_field(self):
+        report = {"trends": [{"origin": "tak-scout", "keyword": '기사 "제목"',
+                              "source_urls": ["https://news.google.com/rss/articles/example"],
+                              "published_at": "2026-11-30T00:00:00+00:00"}]}
+        page = str(app._page(report, [], queue_snapshot={"items": []}))
+        self.assertIn('data-import-title="기사 &quot;제목&quot;"', page)
+        self.assertIn('data-import-source=""', page)
+        self.assertIn("중계 링크 대신 직접 확인한 언론사 원문 URL", page)
+
     def test_local_opaque_origin_requires_unambiguous_loopback_host(self):
         self.assertTrue(app._loopback_request_host("127.0.0.1:8080"))
         self.assertTrue(app._loopback_request_host("localhost:8080"))
@@ -236,6 +245,9 @@ class FreeModeTests(unittest.TestCase):
                     self.assertIn('id="saved-drafts"', html)
                     self.assertIn("탁스카우트 검증 주제", html)
                     self.assertIn("요청문 복사", html)
+                    self.assertIn("이 후보로 원고 저장 준비", html)
+                    self.assertIn('data-import-source="https://example.com/scout"', html)
+                    self.assertIn('form.elements.namedItem("source_url").value = button.dataset.importSource', html)
                     self.assertIn("공식 원문을 확인할 수 없으면", html)
                     self.assertNotIn("잘못된 주소", html)
                     upload = Request(origin + "/scout/import", data=json.dumps(scout_pack).encode(), headers={

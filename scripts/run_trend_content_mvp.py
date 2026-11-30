@@ -1579,9 +1579,13 @@ def _page(
             for i, url in enumerate(_safe_http_urls(item.get("source_urls", [])), 1)
         )
         prompt = _free_perplexity_prompt(item) if item.get("origin") == "tak-scout" else ""
+        prompt_source = next((url for url in _safe_http_urls(item.get("source_urls", [])) if url.startswith("https://")), "")
+        publisher_source = prompt_source if urlparse(prompt_source).hostname not in {"news.google.com", "news.ycombinator.com"} else ""
         prompt_html = (
             '<details><summary>무료 Perplexity로 긴 원고 만들기</summary>'
             f'<button type="button" class="secondary copy" data-copy="prompt-{index}">요청문 복사</button>'
+            f'<button type="button" class="secondary prepare-import" data-import-title="{escape(str(item.get("keyword", "")), quote=True)}" '
+            f'data-import-source="{escape(publisher_source, quote=True)}">이 후보로 원고 저장 준비</button>'
             f'<pre id="prompt-{index}">{escape(prompt)}</pre>'
             '<p class="meta">Perplexity 무료 웹에서 붙여넣고 공식 원문을 확인한 뒤, '
             '답변 전체를 아래 무료 원고 가져오기에 저장하세요.</p>'
@@ -1840,6 +1844,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <section class="toolbar" id="free-import"><h2>무료 Perplexity 원고 가져오기</h2>
 <p>Perplexity 무료 웹 검색에서 만든 블로그 원고와 쇼츠 대본을 붙여넣어 보관합니다. 원문 URL을 직접 확인한 뒤 입력하세요. 이 화면은 Perplexity API를 호출하지 않습니다.</p>
 <form method="post" action="/perplexity/import">
+<p id="free-import-status" class="meta" role="status"></p>
 <label>원고 제목 <input name="title" maxlength="200" value="{import_title}" required></label>
 <label>확인한 원문 URL <input name="source_url" type="url" value="{import_source}" required></label>
 <label>Perplexity 답변 전체 <textarea name="combined_body" maxlength="16000" rows="12" placeholder="블로그 원고&#10;...&#10;60초 쇼츠 대본&#10;...">{import_combined}</textarea></label>
@@ -1893,6 +1898,17 @@ document.querySelectorAll('form[action="/discover"], form[action="/generate"], f
     const submitButton = form.querySelector('button[type="submit"]');
     if (submitButton) {{ submitButton.disabled = true; submitButton.textContent = "요청 중..."; }}
   }});
+}});
+document.addEventListener("click", (event) => {{
+  const button = event.target.closest("button.prepare-import");
+  if (!button) return;
+  const form = document.querySelector('form[action="/perplexity/import"]');
+  form.elements.namedItem("title").value = button.dataset.importTitle;
+  form.elements.namedItem("source_url").value = button.dataset.importSource;
+  document.getElementById("free-import-status").textContent = button.dataset.importSource
+    ? "후보 제목과 출처를 채웠습니다. 원문 내용과 날짜를 확인한 뒤 원고를 붙여넣으세요."
+    : "후보 제목을 채웠습니다. 중계 링크 대신 직접 확인한 언론사 원문 URL을 입력하세요.";
+  document.getElementById("free-import").scrollIntoView();
 }});
 document.addEventListener("click", async (event) => {{
   const button = event.target.closest("button.copy");
