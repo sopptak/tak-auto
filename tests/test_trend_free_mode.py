@@ -14,7 +14,10 @@ class FreeModeTests(unittest.TestCase):
         page = str(app._page(report, [], queue_snapshot={"items": []}))
         self.assertIn('data-import-title="기사 &quot;제목&quot;"', page)
         self.assertIn('data-import-source=""', page)
-        self.assertIn("중계 링크 대신 직접 확인한 언론사 원문 URL", page)
+        self.assertIn("원문 주소는 답변의", page)
+        self.assertIn('name="include_shorts"', page)
+        self.assertIn('name="blog_url"', page)
+        self.assertIn('data-copy^="blog-"', page)
 
     def test_local_opaque_origin_requires_unambiguous_loopback_host(self):
         self.assertTrue(app._loopback_request_host("127.0.0.1:8080"))
@@ -58,15 +61,33 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn("https://example.com/news", prompt)
         self.assertIn("공식 원문을 확인할 수 없으면", prompt)
         self.assertIn("## 블로그 원고", prompt)
-        self.assertIn("## 60초 쇼츠 대본", prompt)
+        self.assertNotIn("## 60초 쇼츠 대본", prompt)
+        optional_shorts = app._free_perplexity_prompt(item, include_shorts=True, blog_url="https://blog.example/me")
+        self.assertIn("## 60초 쇼츠 대본", optional_shorts)
+        self.assertIn("https://blog.example/me", optional_shorts)
+        self.assertIn("해시태그", optional_shorts)
         self.assertEqual(app._free_perplexity_prompt({**item, "source_urls": ["javascript:alert(1)"]}), "")
 
-    def test_combined_perplexity_answer_requires_two_ordered_sections(self):
+    def test_combined_perplexity_answer_accepts_blog_only_and_optional_shorts(self):
         blog, shorts = app._split_pasted_draft("안내\n## 블로그 원고\n기사 본문\n## 60초 쇼츠 대본\n장면 대본")
         self.assertEqual((blog, shorts), ("기사 본문", "장면 대본"))
+        self.assertEqual(app._split_pasted_draft("## 블로그 원고\n본문" , include_shorts=False), ("본문", ""))
+        with self.assertRaisesRegex(ValueError, "쇼츠도 만들기로"):
+            app._split_pasted_draft("## 블로그 원고\n본문", include_shorts=True)
         for invalid in ("블로그 원고\n기사만", "쇼츠 대본\n장면\n블로그 원고\n기사", "블로그 원고\n기사\n쇼츠 대본\n장면\n쇼츠 대본\n다른 장면"):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "순서대로"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 app._split_pasted_draft(invalid)
+
+    def test_official_source_extraction_and_blog_footer(self):
+        answer = "## 블로그 원고\n본문\n확인한 공식 원문 URL: https://publisher.example/story\n발표 날짜: 2026-11-30"
+        self.assertEqual(app._official_source_url_from_answer(answer), "https://publisher.example/story")
+        self.assertIsNone(app._official_source_url_from_answer("공식 원문 URL: https://news.google.com/story"))
+        blog = app._append_blog_footer("본문", "https://blog.example/me", "새 기술 발표 소식")
+        self.assertIn("내 블로그: https://blog.example/me", blog)
+        self.assertIn("해시태그:", blog)
+        self.assertGreaterEqual(blog.count("#"), 3)
+        self.assertLess(blog.rfind("내 블로그:"), blog.rfind("해시태그:"))
+        self.assertTrue(blog.endswith("#기술 #발표 #소식"))
 
     def test_free_mode_blocks_paid_provider_even_with_key(self):
         with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true", "TAK_SCOUT_PERPLEXITY_API_KEY": "unused"}), patch.object(app.PerplexityResearchProvider, "from_environment") as provider:
@@ -203,6 +224,7 @@ class FreeModeTests(unittest.TestCase):
         }), patch.object(app.PerplexityResearchProvider, "from_environment") as provider:
             root = Path(directory)
             with patch.multiple(app, DATA_DIR=root, TREND_PATH=root / "trends.json", PREVIEW_PATH=root / "previews.json", QUEUE_PATH=root / "queue.json"):
+                (root / "tak_auto_preferences.json").write_text(json.dumps({"blog_url": "https://blog.example/initial"}), encoding="utf-8")
                 server = ThreadingHTTPServer(("127.0.0.1", 0), app.create_handler())
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
@@ -302,7 +324,8 @@ class FreeModeTests(unittest.TestCase):
                     html = post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official",
                                                      "blog_body": pasted_blog, "shorts_body": pasted_shorts})
                     pasted = app._read_json(app.PREVIEW_PATH, [])[0]
-                    self.assertEqual(pasted["blog"]["body"], pasted_blog.strip())
+                    self.assertTrue(pasted["blog"]["body"].startswith(pasted_blog.strip()))
+                    self.assertIn("해시태그:", pasted["blog"]["body"])
                     self.assertEqual(pasted["shorts"][0]["body"], pasted_shorts)
                     self.assertEqual(pasted["content_model"], "perplexity-free-paste")
                     self.assertEqual(pasted["status"], "preview_only_not_approved")
@@ -355,13 +378,14 @@ class FreeModeTests(unittest.TestCase):
                     self.assertEqual(unsafe_source.exception.code, 400)
                     unsafe_source.exception.close()
                     combined = "사실 확인 안내\n## 블로그 원고\n" + pasted_blog + "\n## 60초 쇼츠 대본\n" + pasted_shorts
-                    post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official",
+                    post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official", "include_shorts": "yes",
                                                 "combined_body": combined})
                     combined_draft = app._read_json(app.PREVIEW_PATH, [])[0]
-                    self.assertEqual(combined_draft["blog"]["body"], pasted_blog.strip())
+                    self.assertTrue(combined_draft["blog"]["body"].startswith(pasted_blog.strip()))
+                    self.assertIn("해시태그:", combined_draft["blog"]["body"])
                     self.assertEqual(combined_draft["shorts"][0]["body"], pasted_shorts)
                     with self.assertRaises(HTTPError) as mixed_input:
-                        post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official",
+                        post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official", "include_shorts": "yes",
                                                     "combined_body": combined, "blog_body": pasted_blog})
                     self.assertEqual(mixed_input.exception.code, 400)
                     mixed_input.exception.close()
@@ -376,7 +400,7 @@ class FreeModeTests(unittest.TestCase):
                     self.assertIn("초안 &lt;script&gt;alert(2)&lt;/script&gt;", retry_page)
                     self.assertNotIn("초안 <script>", retry_page)
                     post("/scout/edit", {"preview_index": "0", "target": "blog.body",
-                                         "base_hash": hashlib.sha256(pasted_blog.strip().encode()).hexdigest(),
+                                         "base_hash": hashlib.sha256(combined_draft["blog"]["body"].encode()).hexdigest(),
                                          "body": "원문 확인 후 수정한 블로그 원고"})
                     self.assertEqual(app._read_json(app.PREVIEW_PATH, [])[0]["blog"]["body"], "원문 확인 후 수정한 블로그 원고")
                     modified_snapshot = app._read_json(app.PREVIEW_PATH, [])[0]
@@ -390,6 +414,21 @@ class FreeModeTests(unittest.TestCase):
                     after_guard = app._read_json(app.PREVIEW_PATH, [])[0]
                     self.assertEqual(after_guard["blog"]["body"], modified_snapshot["blog"]["body"])
                     self.assertEqual(after_guard["editorial_history"], modified_snapshot["editorial_history"])
+                    blog_only_answer = (
+                        "## 블로그 원고\n" + pasted_blog
+                        + "\n확인한 공식 원문 URL: https://publisher.example/new-story\n발표 날짜: 2026-11-30"
+                    )
+                    post("/perplexity/import", {
+                        "title": "블로그만 우선 작성할 주제", "combined_body": blog_only_answer,
+                        "blog_url": "https://blog.example/my-page",
+                    })
+                    blog_only = app._read_json(app.PREVIEW_PATH, [])[0]
+                    self.assertEqual(blog_only["source_urls"], ["https://publisher.example/new-story"])
+                    self.assertEqual(blog_only["shorts"], [])
+                    self.assertIn("내 블로그: https://blog.example/my-page", blog_only["blog"]["body"])
+                    self.assertIn("해시태그:", blog_only["blog"]["body"])
+                    saved_settings_page = app._page({}, [], queue_snapshot={"items": []})
+                    self.assertIn('value="https://blog.example/my-page"', saved_settings_page)
                     provider.assert_not_called()
                 finally:
                     server.shutdown()
