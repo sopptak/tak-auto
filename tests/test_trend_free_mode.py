@@ -350,6 +350,17 @@ class FreeModeTests(unittest.TestCase):
                                          "base_hash": hashlib.sha256(pasted_blog.strip().encode()).hexdigest(),
                                          "body": "원문 확인 후 수정한 블로그 원고"})
                     self.assertEqual(app._read_json(app.PREVIEW_PATH, [])[0]["blog"]["body"], "원문 확인 후 수정한 블로그 원고")
+                    modified_snapshot = app._read_json(app.PREVIEW_PATH, [])[0]
+                    with self.assertRaises(HTTPError) as overwrite_guard:
+                        post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official",
+                                                    "blog_body": pasted_blog, "shorts_body": pasted_shorts})
+                    self.assertEqual(overwrite_guard.exception.code, 400)
+                    overwrite_page = overwrite_guard.exception.read().decode("utf-8")
+                    overwrite_guard.exception.close()
+                    self.assertIn("새 답변으로 덮어쓰지 않았습니다", overwrite_page)
+                    after_guard = app._read_json(app.PREVIEW_PATH, [])[0]
+                    self.assertEqual(after_guard["blog"]["body"], modified_snapshot["blog"]["body"])
+                    self.assertEqual(after_guard["editorial_history"], modified_snapshot["editorial_history"])
                     provider.assert_not_called()
                 finally:
                     server.shutdown()

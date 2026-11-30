@@ -2449,8 +2449,9 @@ def create_handler():
                         "source_integrity": _evaluate_source_integrity({"source_urls": [source]}, {}),
                     }
                     preview["claim_coverage"] = _evaluate_claim_citation_coverage(preview, [source])
-                    if any(_same_preview_topic(row, preview) and row.get("editorial_history") for row in previews):
-                        raise ValueError("직접 수정한 초안이 있습니다. 기존 원고와 수정 이력을 확인하세요.")
+                    matching_draft = next((row for row in previews if _same_preview_topic(row, preview)), None)
+                    if matching_draft and matching_draft.get("editorial_history"):
+                        raise ValueError("이 기사에는 직접 수정한 원고가 있습니다. 기존 초안을 열어 수정하거나 복구하세요. 새 답변으로 덮어쓰지 않았습니다.")
                     previews = [row for row in previews if not _same_preview_topic(row, preview)]
                     previews.insert(0, preview)
                     _write_json(PREVIEW_PATH, previews)
@@ -2480,11 +2481,9 @@ def create_handler():
                         item, report, provider=provider,
                         strategy_insights=selected_insights,
                     )
-                    if any(
-                        _same_preview_topic(row, preview) and row.get("editorial_history")
-                        for row in previews
-                    ):
-                        raise ValueError("직접 수정한 초안이 있습니다. 기존 원고와 수정 이력을 확인하세요.")
+                    matching_draft = next((row for row in previews if _same_preview_topic(row, preview)), None)
+                    if matching_draft and matching_draft.get("editorial_history"):
+                        raise ValueError("이 기사에는 직접 수정한 원고가 있습니다. 기존 초안을 열어 수정하거나 복구하세요. 새 답변으로 덮어쓰지 않았습니다.")
                     previews = [row for row in previews if not _same_preview_topic(row, preview)]
                     previews.insert(0, preview)
                     _write_json(PREVIEW_PATH, previews)
