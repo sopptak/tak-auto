@@ -313,6 +313,31 @@ class FreeModeTests(unittest.TestCase):
                                              headers={"Origin": "null", "Content-Type": "application/x-www-form-urlencoded"})
                     with urlopen(opaque_request, timeout=5) as opaque_response:
                         self.assertEqual(opaque_response.status, 200)
+                    cloud_headers = {
+                        "Origin": "null", "Content-Type": "application/x-www-form-urlencoded",
+                        "Host": "tak-auto.example.test", "X-Forwarded-Proto": "https",
+                    }
+                    with patch.dict("os.environ", {"TAK_AUTO_PUBLIC_URL": "https://tak-auto.example.test"}), \
+                            patch.object(app.ipaddress, "ip_address", side_effect=ValueError):
+                        cloud_request = Request(origin + "/perplexity/import", data=urlencode(opaque_form).encode(),
+                                                headers=cloud_headers)
+                        with urlopen(cloud_request, timeout=5) as cloud_response:
+                            self.assertEqual(cloud_response.status, 200)
+                        bad_cloud_form = {**opaque_form, "_tak_csrf": "wrong-token"}
+                        bad_cloud_request = Request(origin + "/perplexity/import", data=urlencode(bad_cloud_form).encode(),
+                                                    headers=cloud_headers)
+                        with self.assertRaises(HTTPError) as bad_cloud:
+                            urlopen(bad_cloud_request, timeout=5)
+                        self.assertEqual(bad_cloud.exception.code, 403)
+                        bad_cloud.exception.close()
+                        evil_cloud_request = Request(
+                            origin + "/perplexity/import", data=urlencode(opaque_form).encode(),
+                            headers={**cloud_headers, "Host": "evil.example"},
+                        )
+                        with self.assertRaises(HTTPError) as evil_cloud:
+                            urlopen(evil_cloud_request, timeout=5)
+                        self.assertEqual(evil_cloud.exception.code, 403)
+                        evil_cloud.exception.close()
                     for bad_origin, bad_token in (("null", "wrong-token"), ("https://evil.example", app._LOCAL_CSRF_TOKEN)):
                         with self.subTest(origin=bad_origin):
                             denied_form = {**opaque_form, "_tak_csrf": bad_token}

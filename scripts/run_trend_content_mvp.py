@@ -204,6 +204,14 @@ def _same_origin(
     return expected_origin is not None and supplied_origin == expected_origin
 
 
+def _same_public_host(host: str, forwarded_proto: str, trusted_public_url: str) -> bool:
+    """Confirm a proxy request arrived at the configured public host."""
+    configured = _origin_key(trusted_public_url, allow_root_path=True)
+    scheme = (forwarded_proto or "https").split(",", 1)[0].strip().lower()
+    request = _origin_key(f"{scheme}://{host}") if host else None
+    return configured is not None and request is not None and configured == request
+
+
 def _read_json(path: Path, default):
     document_key = _content_document_key(path)
     data_backend = os.getenv("TAK_AUTO_DATA_BACKEND", "file").strip().lower()
@@ -2320,8 +2328,11 @@ def create_handler():
             host = self.headers.get("Host", "")
             origin = self.headers.get("Origin", "")
             forwarded_proto = self.headers.get("X-Forwarded-Proto", "http")
-            if not _same_origin(origin, host, forwarded_proto, os.getenv("TAK_AUTO_PUBLIC_URL", "")):
-                if not self._valid_local_null_origin(origin, host):
+            public_url = os.getenv("TAK_AUTO_PUBLIC_URL", "")
+            if not _same_origin(origin, host, forwarded_proto, public_url):
+                if not self._valid_local_null_origin(origin, host) and not self._valid_public_null_origin(
+                    origin, host, forwarded_proto, public_url,
+                ):
                     self._respond(_page(_read_json(TREND_PATH, {}), [], "허용되지 않은 출처의 요청입니다."), 403)
                     return False
             return True
@@ -2334,6 +2345,15 @@ def create_handler():
                 client_is_loopback = False
             if origin != "null" or not _free_mode() or not _loopback_request_host(host) or not client_is_loopback:
                 return False
+            return self._valid_page_csrf_token()
+
+        def _valid_public_null_origin(self, origin: str, host: str, forwarded_proto: str, public_url: str) -> bool:
+            """Allow opaque browser origins only for the configured host and a page CSRF token."""
+            if origin != "null" or not _same_public_host(host, forwarded_proto, public_url):
+                return False
+            return self._valid_page_csrf_token()
+
+        def _valid_page_csrf_token(self) -> bool:
             header_token = self.headers.get("X-TAK-CSRF", "")
             if header_token and hmac.compare_digest(header_token, _LOCAL_CSRF_TOKEN):
                 return True
