@@ -7,6 +7,28 @@ from scripts.check_trend_factory_deployment import validate_health
 
 
 class FreeModeTests(unittest.TestCase):
+    def test_laptop_one_reviewed_draft_survives_shared_import(self):
+        legacy = {
+            "keyword": "같은 기사", "source_urls": ["https://example.com/article"],
+            "blog": {"title": "확정 원고", "body": "직접 고친 본문"},
+            "manual_edited_at": "2026-11-30T09:00:00Z",
+        }
+        legacy["blog_finalization"] = {"key": app._blog_finalization_key(legacy)}
+        imported = {
+            "keyword": "같은 기사", "source_urls": ["https://example.com/article"],
+            "content_model": "perplexity-free-paste",
+        }
+        self.assertTrue(app._same_preview_topic(legacy, imported))
+        self.assertTrue(app._has_reviewed_draft(legacy))
+        self.assertTrue(app._blog_is_finalized(legacy))
+        self.assertFalse(app._same_preview_topic(legacy, {**imported, "source_urls": ["https://example.com/other"]}))
+        self.assertFalse(app._blog_is_finalized({**legacy, "blog": {"title": "확정 원고", "body": "다른 본문"}}))
+
+        pending = {"keyword": "미확정 기사", "source_urls": ["https://example.com/pending"],
+                   "blog": {"title": "미확정 원고", "body": "초안"}}
+        page = str(app._page({}, [pending, legacy], queue_snapshot={"items": [], "history": []}))
+        self.assertLess(page.index("같은 기사 확정된 블로그 원고"), page.index("미확정 기사 콘텐츠 미리보기"))
+
     def test_prepare_import_keeps_relay_link_out_of_verified_source_field(self):
         report = {"trends": [{"origin": "tak-scout", "keyword": '기사 "제목"',
                               "source_urls": ["https://news.google.com/rss/articles/example"],

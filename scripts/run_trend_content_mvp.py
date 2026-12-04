@@ -288,6 +288,22 @@ def _validate_draft_restore(original: str) -> list[dict]:
     return previews
 
 
+def _merge_draft_backups(current: list[dict], imported: list[dict]) -> tuple[list[dict], int]:
+    """Preserve distinct drafts; remove only equivalent structured JSON content."""
+    merged = list(current)
+    known = {_draft_fingerprint(row) for row in current}
+    added = 0
+    for row in imported:
+        fingerprint = _draft_fingerprint(row)
+        if fingerprint in known:
+            continue
+        merged.append(row)
+        known.add(fingerprint)
+        added += 1
+    _encode_drafts(merged)
+    return merged, added
+
+
 def _draft_fingerprint(preview: dict) -> str:
     normalized = json.dumps(preview, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
@@ -640,8 +656,35 @@ def _same_preview_topic(existing: dict, incoming: dict) -> bool:
     existing_source_bound = existing.get("content_model") in source_bound
     incoming_source_bound = incoming.get("content_model") in source_bound
     if existing_source_bound or incoming_source_bound:
-        return bool(existing_source_bound and incoming_source_bound and existing.get("source_urls") == incoming.get("source_urls"))
+        existing_urls = set(_safe_http_urls(existing.get("source_urls") or []))
+        incoming_urls = set(_safe_http_urls(incoming.get("source_urls") or []))
+        if existing_source_bound and incoming_source_bound:
+            return bool(existing_urls and existing_urls == incoming_urls)
+        # Laptop 1 drafts predate content_model. Match an identical article
+        # without conflating separate stories that happen to share a title.
+        return bool(existing_urls & incoming_urls and existing.get("keyword") == incoming.get("keyword"))
     return existing.get("keyword") == incoming.get("keyword")
+
+
+def _blog_finalization_key(preview: dict) -> str:
+    blog = preview.get("blog") or {}
+    canonical = json.dumps({
+        "title": blog.get("title"), "body": blog.get("body"),
+        "source_urls": _safe_http_urls(preview.get("source_urls") or []),
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _blog_is_finalized(preview: dict) -> bool:
+    record = preview.get("blog_finalization")
+    return isinstance(record, dict) and bool(record.get("key")) and hmac.compare_digest(
+        str(record["key"]), _blog_finalization_key(preview)
+    )
+
+
+def _has_reviewed_draft(preview: dict) -> bool:
+    return bool(preview.get("editorial_history") or preview.get("manual_edited_at")
+                or preview.get("blog_finalization"))
 
 
 def _split_pasted_draft(text: str, include_shorts: bool = True) -> tuple[str, str]:
@@ -1853,7 +1896,9 @@ def _page(
     <button type="submit">블로그·쇼츠 초안 생성</button></form>
 </article>""")
     preview_cards = []
-    for preview_index, preview in enumerate(previews):
+    preview_order = sorted(range(len(previews)), key=lambda index: not _blog_is_finalized(previews[index]))
+    for preview_index in preview_order:
+        preview = previews[preview_index]
         blog = preview.get("blog") or {}
         shorts = preview.get("shorts") or []
         threads = preview.get("threads") or []
@@ -2009,7 +2054,8 @@ def _page(
             scout_edit_html = '<details><summary>원고 직접 수정</summary>' + "".join(edit_forms) + '</details>'
         preview_cards.append(f"""
 <section class="preview">
-  <h2>{escape(str(preview.get('keyword', '')))} 콘텐츠 미리보기</h2>
+  <h2>{escape(str(preview.get('keyword', '')))} {'확정된 블로그 원고' if _blog_is_finalized(preview) else '콘텐츠 미리보기'}</h2>
+  {'<p class="meta">노1에서 확인하고 확정한 원고입니다. 게시 전 원문과 최신 정보를 다시 확인하세요.</p>' if _blog_is_finalized(preview) else ''}
   <p class="meta stage-two">KNOWLEDGE ID: {escape(str(preview.get('knowledge_id') or ''))} · <a href="/performance?knowledge_id={escape(str(preview.get('knowledge_id') or ''), quote=True)}">이 주제의 플랫폼별 성과 보기</a></p>
   <p class="warning">{escape(str(preview.get('warning', '')))}</p>
   {quality_feedback_html}
@@ -2131,7 +2177,11 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {media_backup_html}
 <h2 id="saved-drafts">저장한 블로그·쇼츠 원고 {len(previews)}개</h2>{''.join(preview_cards) or '<p>트렌드를 선택해 콘텐츠 패키지를 생성하세요.</p>'}
 {'<p><a href="/previews/backup">초안 JSON 백업 내려받기</a></p>' if previews else ''}
-{'' if previews else '<p><label>초안 백업 JSON <input type="file" id="preview-backup-file" accept=".json,application/json"></label> <button type="button" id="restore-preview-backup">초안 복구</button></p><p id="preview-restore-result" class="meta" role="status"></p>'}
+<details><summary>다른 기기의 원고 백업 가져오기</summary>
+<p class="meta">현재 원고는 유지합니다. 완전히 같은 원고만 건너뛰고, 내용이 다른 원고는 같은 주제라도 둘 다 보관합니다. 가져오기 전에 현재 초안을 백업해 두세요.</p>
+<p><label>초안 백업 JSON <input type="file" id="preview-backup-file" accept=".json,application/json"></label>
+<button type="button" id="restore-preview-backup" data-merge="{'yes' if previews else 'no'}">{'기존 원고와 합치기' if previews else '초안 복구'}</button></p>
+<p id="preview-restore-result" class="meta" role="status"></p></details>
 <div class="stage-two"><p><a href="/queue/diagnostics">게시 대기열 상태 진단</a> · 저장된 승인 정보와 게시 이력을 읽기 전용으로 확인합니다.</p>\n{queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}</div>
 </main><script nonce="{script_nonce}">
 document.getElementById("scout-import").addEventListener("click", async () => {{
@@ -2236,7 +2286,7 @@ if (restorePreview) restorePreview.addEventListener("click", async () => {{
   }}
   restorePreview.disabled = true;
   try {{
-    const response = await fetch("/previews/restore", {{
+    const response = await fetch(restorePreview.dataset.merge === "yes" ? "/previews/restore?merge=1" : "/previews/restore", {{
       method: "POST", credentials: "same-origin",
       headers: {{ "Content-Type": "application/json" }}, body: file
     }});
@@ -2728,15 +2778,21 @@ def create_handler():
             except (ValueError, OSError):
                 respond({"error": "현재 초안 파일 상태를 확인할 수 없습니다."}, 409)
                 return
-            if previous:
+            merge_requested = parse_qs(urlparse(self.path).query).get("merge") == ["1"]
+            if previous and not merge_requested:
                 respond({"error": "저장된 초안이 있어 백업을 덮어쓸 수 없습니다."}, 409)
                 return
             try:
-                _save_drafts(store, revision, previews)
+                updated, added = _merge_draft_backups(previous, previews) if merge_requested else (previews, len(previews))
+                if added:
+                    _save_drafts(store, revision, updated)
             except (OSError, ValueError):
                 respond({"error": "복구한 초안을 저장하지 못했습니다."}, 507)
                 return
-            respond({"restored": len(previews)}, 201)
+            result = {"restored": added}
+            if merge_requested:
+                result["unchanged"] = len(previews) - added
+            respond(result, 201 if added else 200)
 
         def _do_post_impl(self, *, request_security_checked: bool = False):
             if not request_security_checked and not self._validate_post_security():
@@ -2927,7 +2983,7 @@ def create_handler():
                     }
                     preview["claim_coverage"] = _evaluate_claim_citation_coverage(preview, [source])
                     matching_draft = next((row for row in previews if _same_preview_topic(row, preview)), None)
-                    if matching_draft and matching_draft.get("editorial_history"):
+                    if matching_draft and _has_reviewed_draft(matching_draft):
                         raise ValueError("이 기사에는 직접 수정한 원고가 있습니다. 기존 초안을 열어 수정하거나 복구하세요. 새 답변으로 덮어쓰지 않았습니다.")
                     previews = [row for row in previews if not _same_preview_topic(row, preview)]
                     previews.insert(0, preview)
@@ -2959,7 +3015,7 @@ def create_handler():
                         strategy_insights=selected_insights,
                     )
                     matching_draft = next((row for row in previews if _same_preview_topic(row, preview)), None)
-                    if matching_draft and matching_draft.get("editorial_history"):
+                    if matching_draft and _has_reviewed_draft(matching_draft):
                         raise ValueError("이 기사에는 직접 수정한 원고가 있습니다. 기존 초안을 열어 수정하거나 복구하세요. 새 답변으로 덮어쓰지 않았습니다.")
                     previews = [row for row in previews if not _same_preview_topic(row, preview)]
                     previews.insert(0, preview)

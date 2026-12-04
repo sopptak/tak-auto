@@ -166,6 +166,31 @@ class MediaAssetRouteTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), previous)
             open_queue.assert_not_called()
 
+    def test_draft_restore_merge_keeps_existing_reviewed_copy_and_distinct_imports(self):
+        source = self.data_dir / "previews.json"
+        reviewed = {
+            "keyword": "같은 주제", "source_urls": ["https://example.com/news"],
+            "blog": {"title": "검토본", "body": "사람이 고친 본문"},
+            "manual_edited_at": "2026-11-30T09:00:00Z",
+        }
+        incoming = {"keyword": "같은 주제", "source_urls": ["https://example.com/news"],
+                    "blog": {"title": "새 초안", "body": "별도 내용"}}
+        source.write_text(json.dumps([reviewed], ensure_ascii=False), encoding="utf-8")
+        request = Request(
+            self.base_url + "/previews/restore?merge=1",
+            data=json.dumps([reviewed, incoming], ensure_ascii=False).encode("utf-8"),
+            headers={"Authorization": self.auth, "Content-Type": "application/json",
+                     "Origin": "https://tak-auto.example.test"},
+        )
+        with patch.object(app, "PREVIEW_PATH", source):
+            with urlopen(request, timeout=5) as reply:
+                self.assertEqual(json.load(reply), {"restored": 1, "unchanged": 1})
+            self.assertEqual(json.loads(source.read_text(encoding="utf-8")), [reviewed, incoming])
+            previous = source.read_bytes()
+            with urlopen(request, timeout=5) as reply:
+                self.assertEqual(json.load(reply), {"restored": 0, "unchanged": 2})
+            self.assertEqual(source.read_bytes(), previous)
+
     def test_draft_restore_rejects_unauthorized_and_malformed_input(self):
         source = self.data_dir / "previews.json"
         valid_shape_bad_render = b'[{"keyword":"broken","blog":{},"shorts":[1]}]'
