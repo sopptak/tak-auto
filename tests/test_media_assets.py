@@ -1,4 +1,6 @@
+from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -6,7 +8,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+
 from content_engine.media_assets import MIN_REMAINING_MEDIA_BYTES, MediaAssetError, MediaAssetStore, is_public_https_origin
+
+from scripts import restore_media_backup
+
 
 
 def mp4_bytes():
@@ -48,6 +54,7 @@ class MediaAssetStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(MediaAssetError, "길이가 Content-Length"):
             self.store.save_stream(io.BytesIO(payload[:-1]), len(payload), "video.mp4")
 
+
     def test_upload_reserves_disk_headroom_before_reading_or_writing(self):
         payload = mp4_bytes()
         stream = io.BytesIO(payload)
@@ -79,6 +86,36 @@ class MediaAssetStoreTests(unittest.TestCase):
                     with self.assertRaisesRegex(MediaAssetError, "서명"):
                         self.store.resolve_signed("a" * 32, "4600", signature, now=2000)
                     lookup.assert_not_called()
+
+    def test_offline_restore_preserves_asset_id_and_rejects_changed_file(self):
+        payload = mp4_bytes()
+        asset = self.store.save_stream(io.BytesIO(payload), len(payload), "approved.mp4")
+        source_dir = Path(self.temp_dir.name)
+        manifest = source_dir / "verification.json"
+        manifest.write_text(json.dumps(dict(asset.to_public_dict(), sha256_source="current-file")), encoding="utf-8")
+        destination = source_dir / "restored"
+        destination.mkdir()
+        arguments = ["--data-dir", str(destination), "--manifest", str(manifest), "--video", str(asset.path)]
+        with patch.dict(os.environ, {"TAK_AUTO_MEDIA_SIGNING_KEY": self.store.signing_key}):
+            for created in (True, False):
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(restore_media_backup.main(arguments), 0)
+                self.assertEqual(json.loads(output.getvalue()), {
+                    "asset_id": asset.asset_id, "sha256": asset.sha256, "restored": created,
+                })
+            changed = source_dir / "changed.mp4"
+            changed.write_bytes(payload[:-1] + b"x")
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as rejected:
+                restore_media_backup.main([*arguments[:-1], str(changed)])
+            self.assertEqual(rejected.exception.code, 1)
+
+        store = MediaAssetStore(destination, self.store.signing_key, self.store.public_url)
+        restored = store.get_asset(asset.asset_id)
+        self.assertEqual(restored.sha256_source, "current-file")
+        self.assertEqual(restored.path.read_bytes(), payload)
+        self.assertEqual(store.signed_url(restored.asset_id, now=1000), self.store.signed_url(asset.asset_id, now=1000))
+        self.assertEqual(list(store.asset_dir.iterdir()), [restored.path])
+
 
     def test_signed_url_resolves_only_with_matching_signature_and_expiry(self):
         payload = mp4_bytes()

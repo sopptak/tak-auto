@@ -238,7 +238,8 @@ class FreeModeTests(unittest.TestCase):
                     post("/generate", {"index": "0"})
                     preview = app._read_json(app.PREVIEW_PATH, [])[0]
                     self.assertEqual(PublishingQueue(app.QUEUE_PATH).snapshot()["items"], [])
-                    post("/queue/approve", {"preview_index": "0", "platform": "threads", "scheduled_at": (datetime.now(app.KST) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M")})
+                    post("/queue/approve", {"preview_index": "0", "draft_fingerprint": app._draft_fingerprint(preview),
+                                               "platform": "threads", "scheduled_at": (datetime.now(app.KST) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M")})
                     self.assertEqual(len(PublishingQueue(app.QUEUE_PATH).snapshot()["items"]), len(preview["threads"]))
                     with self.assertRaises(HTTPError) as error:
                         post("/discover", {})

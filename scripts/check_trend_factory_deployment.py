@@ -4,6 +4,7 @@
 Example:
   python scripts/check_trend_factory_deployment.py https://example.onrender.com \
       --expect-revision 9540dde0ed20
+  python scripts/check_trend_factory_deployment.py https://example.onrender.com --queue-only
 
 This command never logs in, creates content, or publishes posts.
 """
@@ -27,16 +28,27 @@ def validate_base_url(value: str) -> str:
     return value.rstrip("/")
 
 
-def validate_health(payload: object, *, expected_revision: str = "") -> list[str]:
+def validate_health(
+    payload: object, *, expected_revision: str = "", queue_only: bool = False,
+    require_postgres_drafts: bool = False,
+) -> list[str]:
     if not isinstance(payload, dict):
         return ["Health response is not a JSON object."]
     failures = []
     if payload.get("status") != "ok":
         failures.append("Health status is not ok.")
-    if payload.get("ready") is not True:
-        failures.append("Service is not ready.")
-    if payload.get("storage_persistent") is not True or payload.get("storage_mode") != "persistent_disk":
-        failures.append("Persistent storage is not confirmed.")
+    if queue_only:
+        if payload.get("queue_backend") != "postgres" or payload.get("queue_ready") is not True:
+            failures.append("PostgreSQL publishing queue is not ready.")
+    else:
+        if payload.get("ready") is not True:
+            failures.append("Service is not ready.")
+        if payload.get("storage_persistent") is not True or payload.get("storage_mode") != "persistent_disk":
+            failures.append("Persistent storage is not confirmed.")
+    if require_postgres_drafts and (
+        payload.get("draft_backend") != "postgres" or payload.get("drafts_persistent") is not True
+    ):
+        failures.append("PostgreSQL draft storage is not ready.")
     if payload.get("web_auth_configured") is not True:
         failures.append("Web authentication is not configured.")
     if payload.get("perplexity_configured") is not True and payload.get("generation_mode") != "free_template":
@@ -50,7 +62,10 @@ def validate_health(payload: object, *, expected_revision: str = "") -> list[str
     return failures
 
 
-def check_deployment(url: str, *, expected_revision: str = "", timeout: float = 10) -> list[str]:
+def check_deployment(
+    url: str, *, expected_revision: str = "", timeout: float = 10, queue_only: bool = False,
+    require_postgres_drafts: bool = False,
+) -> list[str]:
     base = validate_base_url(url)
     request = Request(base + "/health", headers={"Accept": "application/json"})
     try:
@@ -68,7 +83,10 @@ def check_deployment(url: str, *, expected_revision: str = "", timeout: float = 
         payload = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
         return ["Health response is not valid JSON."]
-    return validate_health(payload, expected_revision=expected_revision)
+    return validate_health(
+        payload, expected_revision=expected_revision, queue_only=queue_only,
+        require_postgres_drafts=require_postgres_drafts,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -76,6 +94,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("url", help="HTTPS service origin, without credentials or path")
     parser.add_argument("--expect-revision", default="", help="Expected Git commit SHA (at least 12 hex digits)")
     parser.add_argument("--timeout", type=float, default=10)
+    parser.add_argument("--queue-only", action="store_true", help="Check PostgreSQL queue readiness without requiring a persistent disk")
+    parser.add_argument("--require-postgres-drafts", action="store_true", help="Require verified PostgreSQL draft storage")
     args = parser.parse_args(argv)
     if args.expect_revision and (
         len(args.expect_revision) < 12
@@ -86,15 +106,24 @@ def main(argv: list[str] | None = None) -> int:
     if not 0 < args.timeout <= 60:
         parser.error("--timeout must be between 0 and 60 seconds")
     try:
-        failures = check_deployment(args.url, expected_revision=args.expect_revision, timeout=args.timeout)
+        failures = check_deployment(
+            args.url, expected_revision=args.expect_revision, timeout=args.timeout, queue_only=args.queue_only,
+            require_postgres_drafts=args.require_postgres_drafts,
+        )
     except ValueError as error:
         parser.error(str(error))
     if failures:
         for failure in failures:
             print("FAIL:", failure)
         return 1
-    print("PASS: health, readiness, persistent storage, auth, research and publishing gate.")
-    print("NOTE: this does not verify persistence across restart, OAuth, content creation or uploads.")
+    if args.queue_only:
+        print("PASS: PostgreSQL queue ready, auth and research configured, publishing disabled.")
+        if args.require_postgres_drafts:
+            print("PASS: PostgreSQL draft storage configured and reachable.")
+        print("SCOPE: configuration only. Restart persistence and live platform flows are unverified.")
+    else:
+        print("PASS: health, readiness, persistent storage, auth, research and publishing gate.")
+        print("SCOPE: configuration only. Restart persistence and live platform flows are unverified.")
     return 0
 
 

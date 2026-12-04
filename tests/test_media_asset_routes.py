@@ -1,5 +1,7 @@
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import hashlib
+from io import StringIO
 from datetime import datetime, timedelta, timezone
 import json
 from http.client import HTTPConnection
@@ -29,6 +31,8 @@ class MediaAssetRouteTests(unittest.TestCase):
             "TAK_WEB_PASSWORD": "strong-test-password",
             "TAK_AUTO_MEDIA_SIGNING_KEY": "test-signing-key-that-is-at-least-32-chars",
             "TAK_AUTO_PUBLIC_URL": "https://tak-auto.example.test",
+            "TAK_AUTO_DATA_BACKEND": "file",
+            "TAK_AUTO_DRAFT_BACKEND": "file",
         }, clear=False)
         self.environment.start()
         self.addCleanup(self.environment.stop)
@@ -46,6 +50,142 @@ class MediaAssetRouteTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
+
+    def test_draft_backup_preflight_checks_restore_without_starting_services(self):
+        source = self.data_dir / "backup.json"
+        original = '[{"keyword":"비공개 초안","blog":{}}]\n'.encode("utf-8")
+        source.write_bytes(original)
+        output = StringIO()
+        with patch.object(app, "start_scheduler") as scheduler, patch.object(
+            app, "_postgres_drafts",
+        ) as open_drafts, redirect_stdout(output):
+            self.assertEqual(app.main(["--check-draft-backup", str(source)]), 0)
+            self.assertEqual(json.loads(output.getvalue()), {
+                "draft_count": 1, "sha256": hashlib.sha256(original).hexdigest(),
+            })
+            scheduler.assert_not_called()
+            open_drafts.assert_not_called()
+        self.assertEqual(source.read_bytes(), original)
+
+        for invalid in (
+            b'[]',
+            b'[{"keyword":"test","blog":{},"shorts":[1]}]',
+            b'[{"keyword":"test","blog":{},"value":NaN}]',
+        ):
+            with self.subTest(invalid=invalid), redirect_stderr(StringIO()):
+                source.write_bytes(invalid)
+                with self.assertRaises(SystemExit) as rejected:
+                    app.main(["--check-draft-backup", str(source)])
+                self.assertEqual(rejected.exception.code, 1)
+
+    def test_draft_backup_requires_auth_and_downloads_the_original_utf8_json(self):
+        source = self.data_dir / "previews.json"
+        original = '[{"title":"검토한 초안","edited_body":"수정 본문"}]\n'.encode("utf-8")
+        source.write_bytes(original)
+        url = self.base_url + "/previews/backup"
+        with patch.object(app, "PREVIEW_PATH", source), \
+                patch.object(app, "open_publishing_queue") as open_queue:
+            with self.assertRaises(HTTPError) as unauthorized:
+                urlopen(url, timeout=5)
+            self.assertEqual(unauthorized.exception.code, 401)
+            unauthorized.exception.close()
+
+            request = Request(url, headers={"Authorization": self.auth})
+            with urlopen(request, timeout=5) as response:
+                self.assertEqual(response.headers["Content-Disposition"], 'attachment; filename="tak_auto_content_previews.json"')
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(response.read(), original)
+            open_queue.assert_not_called()
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_draft_backup_rejects_missing_or_invalid_source(self):
+        source = self.data_dir / "previews.json"
+        request = Request(self.base_url + "/previews/backup", headers={"Authorization": self.auth})
+        with patch.object(app, "PREVIEW_PATH", source):
+            with self.assertRaises(HTTPError) as missing:
+                urlopen(request, timeout=5)
+            self.assertEqual(missing.exception.code, 404)
+            missing.exception.close()
+            source.write_text('{"unexpected":"broken data"}', encoding="utf-8")
+            with self.assertRaises(HTTPError) as invalid:
+                urlopen(request, timeout=5)
+            self.assertEqual(invalid.exception.code, 409)
+            self.assertNotIn(b"broken data", invalid.exception.read())
+            invalid.exception.close()
+
+    def test_previews_backup_and_restore_use_postgres_document_store_by_default(self):
+        preview_path = self.data_dir / "postgres-backed-previews.json"
+        backup = [{"keyword": "클라우드 초안", "blog": {"title": "제목", "body": "원고"}}]
+        backup_url = self.base_url + "/previews/backup"
+        restore_url = self.base_url + "/previews/restore"
+        with patch.dict("os.environ", {
+            "TAK_AUTO_DATA_BACKEND": "postgres", "TAK_AUTO_DRAFT_BACKEND": "file",
+        }), patch.object(app, "PREVIEW_PATH", preview_path), patch.object(app, "_document_store") as documents:
+            documents.return_value.read.return_value = backup
+            download = Request(backup_url, headers={"Authorization": self.auth})
+            with urlopen(download, timeout=5) as response:
+                self.assertEqual(json.load(response), backup)
+            documents.return_value.read.return_value = []
+            request = Request(
+                restore_url,
+                data=json.dumps(backup, ensure_ascii=False).encode("utf-8"),
+                headers={"Authorization": self.auth, "Content-Type": "application/json",
+                         "Origin": "https://tak-auto.example.test"},
+            )
+            with urlopen(request, timeout=5) as response:
+                self.assertEqual(json.load(response), {"restored": 1})
+            documents.return_value.write.assert_called_once_with("previews", backup)
+        self.assertFalse(preview_path.exists())
+
+    def test_draft_restore_round_trip_preserves_review_history_and_refuses_overwrite(self):
+        source = self.data_dir / "previews.json"
+        backup = [{
+            "keyword": "복구할 주제",
+            "blog": {"title": "수정한 제목", "body": "원고"},
+            "editorial_history": [{"revision_id": "rev-1", "before": "이전", "after": "이후"}],
+        }]
+        request = Request(
+            self.base_url + "/previews/restore",
+            data=json.dumps(backup, ensure_ascii=False).encode("utf-8"),
+            headers={"Authorization": self.auth, "Content-Type": "application/json",
+                     "Origin": "https://tak-auto.example.test"},
+        )
+        with patch.object(app, "PREVIEW_PATH", source), \
+                patch.object(app, "open_publishing_queue") as open_queue:
+            with urlopen(request, timeout=5) as reply:
+                self.assertEqual(reply.status, 201)
+                self.assertEqual(json.load(reply), {"restored": 1})
+            download = Request(self.base_url + "/previews/backup", headers={"Authorization": self.auth})
+            with urlopen(download, timeout=5) as reply:
+                self.assertEqual(json.load(reply), backup)
+            previous = source.read_bytes()
+            with self.assertRaises(HTTPError) as exists:
+                urlopen(request, timeout=5)
+            self.assertEqual(exists.exception.code, 409)
+            exists.exception.close()
+            self.assertEqual(source.read_bytes(), previous)
+            open_queue.assert_not_called()
+
+    def test_draft_restore_rejects_unauthorized_and_malformed_input(self):
+        source = self.data_dir / "previews.json"
+        valid_shape_bad_render = b'[{"keyword":"broken","blog":{},"shorts":[1]}]'
+        url = self.base_url + "/previews/restore"
+        valid_origin = "https://tak-auto.example.test"
+        common = {"Authorization": self.auth, "Content-Type": "application/json", "Origin": valid_origin}
+        cases = (
+            (401, b"", {"Origin": valid_origin}),
+            (403, b"", {**common, "Origin": "https://wrong.example.test"}),
+            (400, b'{"not":"a backup"}', common),
+            (400, valid_shape_bad_render, common),
+        )
+        with patch.object(app, "PREVIEW_PATH", source):
+            for expected, body, headers in cases:
+                with self.subTest(status=expected):
+                    with self.assertRaises(HTTPError) as rejected:
+                        urlopen(Request(url, data=body, headers=headers), timeout=5)
+                    self.assertEqual(rejected.exception.code, expected)
+                    rejected.exception.close()
+                    self.assertFalse(source.exists())
 
     def _upload(self, *, authorization=True, origin="https://tak-auto.example.test",
                 content_type="video/mp4", body=None):
@@ -80,7 +220,8 @@ class MediaAssetRouteTests(unittest.TestCase):
             if auth:
                 headers["Authorization"] = auth
             data = urlencode({"item_id": item["id"], "confirmed_unpublished": confirmed}).encode()
-            request = Request(self.base_url + "/queue/close-unpublished", data=data, headers=headers)
+            body = data if auth and origin == "https://tak-auto.example.test" else b""
+            request = Request(self.base_url + "/queue/close-unpublished", data=body, headers=headers)
             with urlopen(request, timeout=5) as response:
                 return response.status
 
@@ -88,11 +229,12 @@ class MediaAssetRouteTests(unittest.TestCase):
                 patch.object(app, "PREVIEW_PATH", self.data_dir / "previews.json"):
             for expected, kwargs in ((401, {"auth": ""}), (403, {"origin": "https://wrong.example.test"}),
                                      (400, {"confirmed": ""})):
-                with self.subTest(expected=expected), self.assertRaises(HTTPError) as caught:
-                    post(**kwargs)
-                self.assertEqual(caught.exception.code, expected)
-                caught.exception.close()
-                self.assertEqual(queue.snapshot()["items"][0]["status"], "needs_review")
+                with self.subTest(expected=expected):
+                    with self.assertRaises(HTTPError) as caught:
+                        post(**kwargs)
+                    self.assertEqual(caught.exception.code, expected)
+                    caught.exception.close()
+                    self.assertEqual(queue.snapshot()["items"][0]["status"], "needs_review")
             self.assertEqual(post(), 200)
 
         saved = queue.snapshot()["items"][0]
@@ -113,6 +255,62 @@ class MediaAssetRouteTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers.get("Content-Type"), "video/mp4")
             self.assertEqual(response.read(), payload)
+
+    def test_mp4_backup_requires_login_and_preserves_original_bytes(self):
+        payload, upload = self._upload()
+        with urlopen(upload, timeout=5) as response:
+            asset_id = json.load(response)["asset_id"]
+        url = self.base_url + "/media/backup/" + asset_id
+        for headers in ({}, {"Authorization": "Basic invalid"}):
+            with self.subTest(headers=headers), self.assertRaises(HTTPError) as unauthorized:
+                urlopen(Request(url, headers=headers), timeout=5)
+            with unauthorized.exception as response:
+                self.assertEqual(response.code, 401)
+        headers = {"Authorization": self.auth}
+        with urlopen(Request(url, headers=headers), timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertTrue(response.headers["Content-Disposition"].startswith("attachment;"))
+            self.assertIn("approved.mp4", response.headers["Content-Disposition"])
+            self.assertEqual(response.headers["X-Asset-SHA256"], hashlib.sha256(payload).hexdigest())
+            self.assertEqual(response.read(), payload)
+        with urlopen(Request(url, headers=dict(headers, Range="bytes=4-7")), timeout=5) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(response.read(), b"ftyp")
+        with urlopen(Request(self.base_url + "/", headers=headers), timeout=5) as response:
+            self.assertIn(f'href="/media/backup/{asset_id}"', response.read().decode("utf-8"))
+
+    def test_mp4_backup_manifest_distinguishes_legacy_and_rejects_changed_upload(self):
+        payload, upload = self._upload()
+        with urlopen(upload, timeout=5) as response:
+            metadata = json.load(response)
+        asset_id = metadata["asset_id"]
+        expected = hashlib.sha256(payload).hexdigest()
+        self.assertEqual(metadata["sha256"], expected)
+        store = app._media_asset_store()
+        asset = store.get_asset(asset_id)
+        url = self.base_url + f"/media/backup/{asset_id}"
+        headers = {"Authorization": self.auth}
+        manifest = Request(url + "?manifest=1", headers=headers)
+        with urlopen(manifest, timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(json.load(response), dict(metadata, sha256_source="upload"))
+
+        changed = payload[:-1] + b"x"
+        asset.path.write_bytes(changed)
+        for request in (manifest, Request(url, headers=headers)):
+            with self.assertRaises(HTTPError) as mismatch:
+                urlopen(request, timeout=5)
+            with mismatch.exception as response:
+                self.assertEqual(response.code, 409)
+
+        index = json.loads(store.index_path.read_text(encoding="utf-8"))
+        del index[0]["sha256"]
+        store.index_path.write_text(json.dumps(index), encoding="utf-8")
+        with urlopen(manifest, timeout=5) as response:
+            legacy = json.load(response)
+            self.assertEqual(legacy["sha256_source"], "current-file")
+            self.assertEqual(legacy["sha256"], hashlib.sha256(changed).hexdigest())
 
     def test_dashboard_uses_a_nonce_scoped_script_policy(self):
         request = Request(self.base_url + "/", headers={"Authorization": self.auth})

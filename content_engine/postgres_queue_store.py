@@ -36,6 +36,29 @@ def _encode_state(state: dict[str, Any]) -> str:
     return json.dumps(state, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
 
 
+@contextmanager
+def postgres_connection(dsn, ssl_root_cert, connect_override, *, label, failure_message):
+    try:
+        import psycopg
+    except ImportError:
+        raise QueueStoreError(failure_message) from None
+
+    connect = connect_override or psycopg.connect
+    try:
+        with connect(
+            dsn, sslmode="verify-full", sslrootcert=ssl_root_cert,
+            gssencmode="disable", target_session_attrs="read-write",
+            connect_timeout=5, prepare_threshold=None,
+        ) as connection:
+            connection.execute("SET LOCAL statement_timeout = '5s'")
+            connection.execute("SET LOCAL lock_timeout = '2s'")
+            yield connection
+    except Exception as error:
+        # Do not expose server messages, credentials, or application payloads.
+        _LOGGER.warning("Postgres %s request failed (%s)", label, _failure_category(error))
+        raise QueueStoreError(failure_message) from None
+
+
 class PostgresQueueStore:
     """Each write commits independently and checks the revision that was read."""
 
@@ -46,27 +69,11 @@ class PostgresQueueStore:
         self._ssl_root_cert = ssl_root_cert
         self._connect = connect
 
-    @contextmanager
     def _connection(self):
-        try:
-            import psycopg
-        except ImportError:
-            raise QueueStoreError("Postgres 게시 대기열에 필요한 드라이버가 없습니다.") from None
-
-        connect = self._connect or psycopg.connect
-        try:
-            with connect(
-                self._dsn, sslmode="verify-full", sslrootcert=self._ssl_root_cert,
-                gssencmode="disable", target_session_attrs="read-write",
-                connect_timeout=5, prepare_threshold=None,
-            ) as connection:
-                connection.execute("SET LOCAL statement_timeout = '5s'")
-                connection.execute("SET LOCAL lock_timeout = '2s'")
-                yield connection
-        except Exception as error:
-            # Do not expose server messages, credentials, or the queue payload.
-            _LOGGER.warning("Postgres queue connection check failed (%s)", _failure_category(error))
-            raise QueueStoreError("게시 대기열 데이터베이스 요청을 완료하지 못했습니다.") from None
+        return postgres_connection(
+            self._dsn, self._ssl_root_cert, self._connect, label="queue",
+            failure_message="게시 대기열 데이터베이스 요청을 완료하지 못했습니다.",
+        )
 
     def read(self) -> tuple[int, dict[str, Any]]:
         with self._connection() as connection:

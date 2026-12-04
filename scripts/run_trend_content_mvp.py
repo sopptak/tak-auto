@@ -21,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import parse_qs, urlparse, unquote
+from urllib.parse import parse_qs, quote, urlparse, unquote
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +37,7 @@ from content_engine.publishing_connections import (
     VERIFY_PLATFORMS, connection_dashboard, publishing_connection_statuses,
     verify_publishing_connection,
 )
+from content_engine.postgres_draft_store import PostgresDraftStore
 from content_engine.postgres_queue_store import open_publishing_queue, queue_backend
 from content_engine.postgres_document_store import DocumentStoreError, PostgresDocumentStore
 from content_engine.publishing_queue import QueueError, QueueStoreError, queue_dashboard
@@ -232,6 +233,94 @@ def _document_store(environ=None) -> PostgresDocumentStore:
         ssl_root_cert=values.get("TAK_AUTO_DATA_SSL_ROOT_CERT", "").strip()
         or values.get("TAK_AUTO_QUEUE_SSL_ROOT_CERT", "").strip() or "system",
     )
+
+
+_MAX_PREVIEW_BACKUP_BYTES = 16 * 1024 * 1024
+
+
+def _parse_preview_backup(original: str) -> list[dict]:
+    try:
+        previews = json.loads(original)
+    except (ValueError, RecursionError):
+        raise ValueError("초안 백업의 JSON을 확인할 수 없습니다.") from None
+    if not isinstance(previews, list) or not all(isinstance(preview, dict) for preview in previews):
+        raise ValueError("초안 백업 파일의 형식이 올바르지 않습니다.")
+    return previews
+
+
+def _read_preview_backup(path: Path, *, validate_json: bool = True) -> str:
+    with _JSON_REPLACE_LOCK, path.open("rb") as source:
+        raw = source.read(_MAX_PREVIEW_BACKUP_BYTES + 1)
+    if len(raw) > _MAX_PREVIEW_BACKUP_BYTES:
+        raise ValueError("초안 백업이 16MiB 제한을 초과했습니다.")
+    try:
+        original = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("초안 백업 파일은 UTF-8이어야 합니다.") from None
+    if validate_json:
+        _parse_preview_backup(original)
+    return original
+
+
+def _encode_drafts(previews: list[dict]) -> str:
+    try:
+        snapshot = json.dumps(previews, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+        size = len(snapshot.encode("utf-8"))
+    except (ValueError, RecursionError):
+        raise ValueError("초안을 UTF-8 JSON으로 저장할 수 없습니다.") from None
+    if size > _MAX_PREVIEW_BACKUP_BYTES:
+        raise ValueError("초안 저장이 16MiB 제한을 초과했습니다.")
+    return snapshot
+
+
+def _validate_draft_restore(original: str) -> list[dict]:
+    previews = _parse_preview_backup(original)
+    if not previews or any(
+        not isinstance(preview.get("keyword"), str) or not preview["keyword"].strip()
+        or not isinstance(preview.get("blog"), dict) for preview in previews
+    ):
+        raise ValueError("복구할 콘텐츠 초안이 올바르지 않습니다.")
+    _encode_drafts(previews)
+    try:
+        _page({}, previews, connection_checks={})
+    except (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError, RecursionError):
+        raise ValueError("화면에 표시할 수 없는 초안이 백업에 포함되어 있습니다.") from None
+    return previews
+
+
+def _draft_fingerprint(preview: dict) -> str:
+    normalized = json.dumps(preview, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _postgres_drafts(environ=None):
+    values = os.environ if environ is None else environ
+    backend = values.get("TAK_AUTO_DRAFT_BACKEND", "file").strip().lower()
+    if backend == "file":
+        return None
+    if backend != "postgres":
+        raise QueueStoreError("지원하지 않는 초안 저장 방식입니다.")
+    return PostgresDraftStore(
+        values.get("TAK_AUTO_QUEUE_DSN", ""),
+        values.get("TAK_AUTO_QUEUE_SSL_ROOT_CERT", "").strip() or "system",
+    )
+
+
+def _load_drafts(store):
+    if store is None:
+        return None, _read_json(PREVIEW_PATH, [])
+    revision, snapshot = store.read()
+    try:
+        return revision, _parse_preview_backup(snapshot)
+    except ValueError as error:
+        raise QueueStoreError(str(error)) from None
+
+
+def _save_drafts(store, revision, previews):
+    if store is None:
+        _write_json(PREVIEW_PATH, previews)
+        return
+    store.write(revision, _encode_drafts(previews))
 
 
 def _parse_content_length(value: object) -> int:
@@ -686,16 +775,27 @@ def _health_payload(environ=None) -> dict[str, object]:
             documents_ready = _document_store(values).ready()
         except DocumentStoreError:
             pass
-    storage_persistent = (
-        documents_ready if data_backend == "postgres"
-        else (not USING_EPHEMERAL_STORAGE if data_backend == "file" else False)
-    )
     if data_backend == "postgres":
         storage_mode = "postgres" if documents_ready else "postgres_unavailable"
     elif data_backend == "file":
         storage_mode = "persistent_disk" if not USING_EPHEMERAL_STORAGE else "ephemeral_fallback"
     else:
         storage_mode = "invalid"
+    draft_backend = values.get("TAK_AUTO_DRAFT_BACKEND", "file").strip().lower()
+    drafts_ready = (
+        documents_ready if draft_backend == "file" and data_backend == "postgres"
+        else draft_backend == "file" and not USING_EPHEMERAL_STORAGE
+    )
+    if draft_backend == "postgres":
+        try:
+            drafts_ready = _postgres_drafts(values).ready()
+        except QueueStoreError:
+            pass
+    storage_persistent = (
+        documents_ready and drafts_ready if data_backend == "postgres"
+        else not USING_EPHEMERAL_STORAGE and drafts_ready if data_backend == "file"
+        else False
+    )
     return {
         "status": "ok", "perplexity_configured": perplexity_ready,
         "generation_mode": "free_template" if _free_mode(values) else "perplexity",
@@ -706,6 +806,8 @@ def _health_payload(environ=None) -> dict[str, object]:
         "queue_backend": backend if backend in {"file", "postgres"} else "invalid",
         "queue_ready": queue_ready,
         "documents_ready": documents_ready,
+        "draft_backend": draft_backend if draft_backend in {"file", "postgres"} else "invalid",
+        "drafts_persistent": drafts_ready,
         "ready": (perplexity_ready or _free_mode(values)) and auth_ready and storage_persistent and queue_ready
         and (not publishing_enabled or publisher_configured),
         "revision": revision,
@@ -1681,6 +1783,16 @@ def _page(
         if media_key_ready else
         '<section class="toolbar"><h2>쇼츠 영상 파일 등록</h2><p class="warning">TAK_AUTO_MEDIA_SIGNING_KEY 설정 후 사용할 수 있습니다.</p></section>'
     )
+    media_backup_html = (
+        '<section class="toolbar"><h2>등록한 MP4 백업</h2><ul>'
+        + "".join(
+            f'<li><a href="/media/backup/{asset.asset_id}">{escape(asset.filename)} 내려받기</a> · '
+            f'<a href="/media/backup/{asset.asset_id}?manifest=1">검증 정보</a></li>'
+            for asset in media_assets
+        )
+        + '</ul></section>'
+        if media_assets else ""
+    )
     error_html = f'<div class="error">{escape(error)}</div>' if error else ""
     if not report:
         report = {}
@@ -1918,6 +2030,7 @@ def _page(
     <p class="warning">승인 후에도 실제 게시 기능은 기본 비활성 상태입니다.</p>
     <form method="post" action="/queue/approve" class="queue-form">
       <input type="hidden" name="preview_index" value="{preview_index}">
+      <input type="hidden" name="draft_fingerprint" value="{_draft_fingerprint(preview)}">
       <label>플랫폼 <select name="platform">{platform_options}</select></label>
       <label>영상 파일 <select name="media_asset_id"><option value="">영상 선택 (영상 플랫폼만)</option>{asset_options}</select></label>
       <label>TikTok 공개 범위 (TikTok 선택 시 필수) <select name="privacy_level"><option value="">공개 범위 선택</option><option value="SELF_ONLY">나만 보기</option><option value="MUTUAL_FOLLOW_FRIENDS">맞팔로워</option><option value="FOLLOWER_OF_CREATOR">팔로워</option><option value="PUBLIC_TO_EVERYONE">전체 공개</option></select></label>
@@ -2005,7 +2118,10 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p class="meta">검색량 순위가 아니라 최신 근거·한국 독자 관련성·콘텐츠 설명 가치에 따른 편집 후보입니다.</p></section>
 <div class="stage-two">{connection_dashboard(verification_cache=connection_checks, oauth_connections=oauth_connections, oauth_setup=oauth_setup, oauth_storage_error=oauth_storage_error)}</div>
 <div class="stage-two">{media_upload_html}</div>
+{media_backup_html}
 <h2 id="saved-drafts">저장한 블로그·쇼츠 원고 {len(previews)}개</h2>{''.join(preview_cards) or '<p>트렌드를 선택해 콘텐츠 패키지를 생성하세요.</p>'}
+{'<p><a href="/previews/backup">초안 JSON 백업 내려받기</a></p>' if previews else ''}
+{'' if previews else '<p><label>초안 백업 JSON <input type="file" id="preview-backup-file" accept=".json,application/json"></label> <button type="button" id="restore-preview-backup">초안 복구</button></p><p id="preview-restore-result" class="meta" role="status"></p>'}
 <div class="stage-two"><p><a href="/queue/diagnostics">게시 대기열 상태 진단</a> · 저장된 승인 정보와 게시 이력을 읽기 전용으로 확인합니다.</p>\n{queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}</div>
 </main><script nonce="{script_nonce}">
 document.getElementById("scout-import").addEventListener("click", async () => {{
@@ -2085,6 +2201,28 @@ document.addEventListener("click", async (event) => {{
     + "Perplexity에서 공식 원문과 날짜를 확인하고 답변 전체를 붙여 넣으세요. 공식 원문 주소는 답변에서 자동으로 읽습니다.";
   document.getElementById("free-import").scrollIntoView();
 }});
+const restorePreview = document.getElementById("restore-preview-backup");
+if (restorePreview) restorePreview.addEventListener("click", async () => {{
+  const file = document.getElementById("preview-backup-file").files[0];
+  const result = document.getElementById("preview-restore-result");
+  if (!file || file.size > {_MAX_PREVIEW_BACKUP_BYTES}) {{
+    result.textContent = "16MiB 이하의 초안 백업 파일을 선택하세요.";
+    return;
+  }}
+  restorePreview.disabled = true;
+  try {{
+    const response = await fetch("/previews/restore", {{
+      method: "POST", credentials: "same-origin",
+      headers: {{ "Content-Type": "application/json" }}, body: file
+    }});
+    const payload = await response.json().catch(() => ({{}}));
+    if (!response.ok) throw new Error(payload.error || "초안을 복구하지 못했습니다.");
+    window.location.reload();
+  }} catch (error) {{
+    result.textContent = error.message;
+    restorePreview.disabled = false;
+  }}
+}});
 document.addEventListener("click", async (event) => {{
   const button = event.target.closest("button.copy");
   if (!button) return;
@@ -2153,7 +2291,10 @@ if (publishForm) {{
 
 def create_handler():
     class Handler(BaseHTTPRequestHandler):
-        def _respond(self, body: str, status: int = 200, content_type: str = "text/html; charset=utf-8", *, cookie: str | list[str] = ""):
+        def _respond(
+            self, body: str, status: int = 200, content_type: str = "text/html; charset=utf-8",
+            *, cookie: str | list[str] = "", attachment: str = "",
+        ):
             security_policy = "default-src 'none'; frame-ancestors 'none'"
             if content_type.lower().startswith("text/html"):
                 script_policy = "script-src 'none'"
@@ -2174,6 +2315,8 @@ def create_handler():
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", security_policy)
             self.send_header("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
+            if attachment:
+                self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
             if isinstance(cookie, list):
                 for value in cookie:
                     self.send_header("Set-Cookie", value)
@@ -2218,7 +2361,49 @@ def create_handler():
             except MediaAssetError:
                 self._respond("유효하지 않거나 만료된 미디어 URL입니다.", 403, "text/plain; charset=utf-8")
                 return
-            size = asset.path.stat().st_size
+            self._send_media_asset(asset)
+
+        def _backup_media_asset(self, asset_id: str):
+            try:
+                asset = _media_asset_store().get_asset(asset_id)
+            except MediaAssetError:
+                self._respond("백업할 MP4를 찾을 수 없습니다.", 404, "text/plain; charset=utf-8")
+                return
+            manifest = parse_qs(urlparse(self.path).query).get("manifest") == ["1"]
+            self._send_media_asset(asset, backup=True, manifest=manifest)
+
+        def _send_media_asset(self, asset, *, backup=False, manifest=False):
+            try:
+                with asset.path.open("rb") as handle:
+                    size = os.fstat(handle.fileno()).st_size
+                    digest = None
+                    if backup:
+                        try:
+                            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                        except OSError:
+                            self._respond("MP4 원본을 읽을 수 없습니다.", 503, "text/plain; charset=utf-8")
+                            return
+                        recorded = asset.sha256
+                        if size != asset.size_bytes or (recorded is not None and recorded != digest):
+                            self._respond("MP4 원본의 무결성을 확인할 수 없습니다.", 409, "text/plain; charset=utf-8")
+                            return
+                        if manifest:
+                            metadata = asset.to_public_dict()
+                            metadata.update(sha256=digest, sha256_source=asset.sha256_source if recorded is not None else "current-file")
+                            self._respond(
+                                json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+                                content_type="application/json; charset=utf-8",
+                                attachment=f"{asset.asset_id}.json",
+                            )
+                            return
+                    self._stream_media_asset(handle, asset, size, backup_digest=digest)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except FileNotFoundError:
+                self._respond("MP4 파일을 찾을 수 없습니다.", 404, "text/plain; charset=utf-8")
+
+        def _stream_media_asset(self, handle, asset, size, *, backup_digest):
+            backup = backup_digest is not None
             start, end = 0, size - 1
             status = 200
             range_header = self.headers.get("Range", "").strip()
@@ -2242,6 +2427,8 @@ def create_handler():
                 except (ValueError, TypeError):
                     self.send_response(416)
                     self.send_header("Content-Range", f"bytes */{size}")
+                    if backup:
+                        self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
@@ -2250,22 +2437,26 @@ def create_handler():
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "public, max-age=300")
+            self.send_header("Cache-Control", "no-store" if backup else "public, max-age=300")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Disposition", "inline; filename=video.mp4")
+            disposition = "inline; filename=video.mp4"
+            if backup:
+                self.send_header("X-Asset-SHA256", backup_digest)
+                self.send_header("X-Asset-SHA256-Source", asset.sha256_source if asset.sha256 is not None else "current-file")
+                disposition = f"attachment; filename={asset.asset_id}.mp4; filename*=UTF-8''{quote(asset.filename, safe='')}"
+            self.send_header("Content-Disposition", disposition)
             self.send_header("Referrer-Policy", "no-referrer")
             if status == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.end_headers()
-            with asset.path.open("rb") as handle:
-                handle.seek(start)
-                remaining = length
-                while remaining:
-                    chunk = handle.read(min(256 * 1024, remaining))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
+            handle.seek(start)
+            remaining = length
+            while remaining:
+                chunk = handle.read(min(256 * 1024, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
 
         def _start_oauth(self, platform: str):
             if platform not in PROVIDERS:
@@ -2285,7 +2476,7 @@ def create_handler():
                 secure = _oauth_cookie_is_secure(platform)
                 self._redirect(url, cookie=_oauth_cookie(f"tak_oauth_{platform}", state, secure=secure))
             except SocialOAuthError as error:
-                self._respond(_page(_read_json(TREND_PATH, {}), _read_json(PREVIEW_PATH, []), str(error)), 400)
+                self._respond(_page(_read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1], str(error)), 400)
 
         def _finish_oauth(self, platform: str):
             cookie_platform = platform if platform in PROVIDERS else "invalid"
@@ -2353,12 +2544,40 @@ def create_handler():
                 else:
                     self._respond(queue_audit_page(diagnostic))
                 return
+            backup_prefix = "/media/backup/"
+            if request_path.startswith(backup_prefix):
+                self._backup_media_asset(request_path[len(backup_prefix):])
+                return
+            if request_path == "/previews/backup":
+                try:
+                    store = _postgres_drafts()
+                    if store is not None:
+                        backup = store.read()[1]
+                    elif (
+                        _content_document_key(PREVIEW_PATH) is not None
+                        and os.getenv("TAK_AUTO_DATA_BACKEND", "file").strip().lower() == "postgres"
+                    ):
+                        backup = _encode_drafts(_read_json(PREVIEW_PATH, []))
+                    else:
+                        backup = _read_preview_backup(PREVIEW_PATH)
+                except FileNotFoundError:
+                    self._respond("백업할 초안 파일이 없습니다.", 404, "text/plain; charset=utf-8")
+                except ValueError as error:
+                    self._respond(str(error), 409, "text/plain; charset=utf-8")
+                except OSError:
+                    self._respond("초안 백업을 읽을 수 없습니다.", 503, "text/plain; charset=utf-8")
+                else:
+                    self._respond(
+                        backup, content_type="application/json; charset=utf-8",
+                        attachment="tak_auto_content_previews.json",
+                    )
+                return
             oauth_prefix = "/connections/oauth/"
             if request_path.startswith(oauth_prefix):
                 self._start_oauth(request_path[len(oauth_prefix):])
                 return
             report = _read_json(TREND_PATH, {})
-            previews = _read_json(PREVIEW_PATH, [])
+            previews = _load_drafts(_postgres_drafts())[1]
             try:
                 queue_snapshot = open_publishing_queue(QUEUE_PATH).snapshot()
             except (QueueError, OSError, UnicodeDecodeError):
@@ -2399,7 +2618,7 @@ def create_handler():
                 if action_in_flight:
                     self.close_connection = True
                     report = _read_json(TREND_PATH, {})
-                    previews = _read_json(PREVIEW_PATH, [])
+                    previews = _load_drafts(_postgres_drafts())[1]
                     self._respond(
                         _page(
                             report, previews,
@@ -2454,9 +2673,62 @@ def create_handler():
             self._prefetched_form_body = body
             token = parse_qs(body).get("_tak_csrf", [""])[0]
             return bool(token) and hmac.compare_digest(token, _LOCAL_CSRF_TOKEN)
+        def _restore_preview_backup(self):
+            def respond(payload, status):
+                self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
+
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                respond({"error": "JSON 파일만 복구할 수 있습니다."}, 415)
+                return
+            try:
+                length = _request_body_content_length(self.headers)
+                if length > _MAX_PREVIEW_BACKUP_BYTES:
+                    raise OverflowError
+                previews = _validate_draft_restore(_read_utf8_request_body(self.rfile, length))
+            except OverflowError:
+                respond({"error": "초안 백업이 16MiB 제한을 초과했습니다."}, 413)
+                return
+            except ValueError as error:
+                respond({"error": str(error)}, 400)
+                return
+            except OSError:
+                respond({"error": "초안 복구를 준비하지 못했습니다."}, 503)
+                return
+
+            # State-changing requests already hold STATE_MUTATION_LOCK.
+            store = _postgres_drafts()
+            revision = None
+            try:
+                if store is None:
+                    if (
+                        _content_document_key(PREVIEW_PATH) is not None
+                        and os.getenv("TAK_AUTO_DATA_BACKEND", "file").strip().lower() == "postgres"
+                    ):
+                        previous = _read_json(PREVIEW_PATH, [])
+                    else:
+                        previous = _parse_preview_backup(_read_preview_backup(PREVIEW_PATH))
+                else:
+                    revision, previous = _load_drafts(store)
+            except FileNotFoundError:
+                previous = []
+            except (ValueError, OSError):
+                respond({"error": "현재 초안 파일 상태를 확인할 수 없습니다."}, 409)
+                return
+            if previous:
+                respond({"error": "저장된 초안이 있어 백업을 덮어쓸 수 없습니다."}, 409)
+                return
+            try:
+                _save_drafts(store, revision, previews)
+            except (OSError, ValueError):
+                respond({"error": "복구한 초안을 저장하지 못했습니다."}, 507)
+                return
+            respond({"restored": len(previews)}, 201)
 
         def _do_post_impl(self, *, request_security_checked: bool = False):
             if not request_security_checked and not self._validate_post_security():
+                return
+            if urlparse(self.path).path == "/previews/restore":
+                self._restore_preview_backup()
                 return
             if urlparse(self.path).path == "/media/assets/upload":
                 try:
@@ -2489,7 +2761,7 @@ def create_handler():
                     report = _refresh_scout_trends(_read_json(TREND_PATH, {}))
                     _write_json(TREND_PATH, report)
                 except (OSError, ValueError) as error:
-                    self._respond(_page(_read_json(TREND_PATH, {}), _read_json(PREVIEW_PATH, []), str(error)), 400)
+                    self._respond(_page(_read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1], str(error)), 400)
                 else:
                     self._redirect("/")
                 return
@@ -2523,7 +2795,7 @@ def create_handler():
                 if upload:
                     self._respond(json.dumps({"error": message}, ensure_ascii=False), 400, "application/json; charset=utf-8")
                 else:
-                    self._respond(_page(_read_json(TREND_PATH, {}), _read_json(PREVIEW_PATH, []), message), 400)
+                    self._respond(_page(_read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1], message), 400)
                 return
             try:
                 length = _request_body_content_length(self.headers)
@@ -2577,7 +2849,8 @@ def create_handler():
                     self._respond(_page(_read_json(TREND_PATH, {}), [], safe_message), 400)
                 return
             report = _read_json(TREND_PATH, {})
-            previews = _read_json(PREVIEW_PATH, [])
+            draft_store = _postgres_drafts()
+            draft_revision, previews = _load_drafts(draft_store)
             queue = open_publishing_queue(QUEUE_PATH)
             try:
                 if self.path == "/connections/disconnect":
@@ -2645,7 +2918,7 @@ def create_handler():
                         raise ValueError("이 기사에는 직접 수정한 원고가 있습니다. 기존 초안을 열어 수정하거나 복구하세요. 새 답변으로 덮어쓰지 않았습니다.")
                     previews = [row for row in previews if not _same_preview_topic(row, preview)]
                     previews.insert(0, preview)
-                    _write_json(PREVIEW_PATH, previews)
+                    _save_drafts(draft_store, draft_revision, previews)
                     self._redirect("/#saved-drafts")
                     return
                 if self.path == "/discover":
@@ -2677,7 +2950,7 @@ def create_handler():
                         raise ValueError("이 기사에는 직접 수정한 원고가 있습니다. 기존 초안을 열어 수정하거나 복구하세요. 새 답변으로 덮어쓰지 않았습니다.")
                     previews = [row for row in previews if not _same_preview_topic(row, preview)]
                     previews.insert(0, preview)
-                    _write_json(PREVIEW_PATH, previews)
+                    _save_drafts(draft_store, draft_revision, previews)
                     self._respond(_page(report, previews, queue_snapshot=queue.snapshot()))
                     return
                 if self.path == "/scout/edit":
@@ -2708,7 +2981,7 @@ def create_handler():
                     preview["editorial_history"] = history[:20]
                     _write_editorial_target(preview, target, revised)
                     _refresh_preview_editorial_checks(preview)
-                    _write_json(PREVIEW_PATH, previews)
+                    _save_drafts(draft_store, draft_revision, previews)
                     self._respond(_page(report, previews, "수정한 원고를 저장했습니다.", queue.snapshot()))
                     return
                 if self.path == "/editorial/revise":
@@ -2761,7 +3034,7 @@ def create_handler():
                     revisions = preview.setdefault("editorial_revisions", [])
                     revisions.insert(0, revision)
                     preview["editorial_revisions"] = revisions[:20]
-                    _write_json(PREVIEW_PATH, previews)
+                    _save_drafts(draft_store, draft_revision, previews)
                     self._respond(_page(report, previews, "수정 문구를 생성했습니다. 원문과 비교한 뒤 직접 적용 여부를 결정하세요.", queue.snapshot()))
                     return
                 if self.path == "/editorial/apply":
@@ -2773,7 +3046,7 @@ def create_handler():
                     applied_by = os.getenv("TAK_WEB_USERNAME", "local-user").strip() or "local-user"
                     confirm_unresolved = form.get("confirm_unresolved", [""])[0] == "1"
                     _apply_editorial_revision(preview, revision_id, applied_by, confirm_unresolved=confirm_unresolved)
-                    _write_json(PREVIEW_PATH, previews)
+                    _save_drafts(draft_store, draft_revision, previews)
                     self._respond(_page(report, previews, "선택한 수정본을 적용했습니다. 원문은 수정 이력에 보존했습니다.", queue.snapshot()))
                     return
                 if self.path == "/editorial/revert":
@@ -2783,19 +3056,22 @@ def create_handler():
                         raise ValueError("복구할 수정 이력을 찾을 수 없습니다.")
                     preview = previews[preview_index]
                     _revert_editorial_revision(preview, revision_id)
-                    _write_json(PREVIEW_PATH, previews)
+                    _save_drafts(draft_store, draft_revision, previews)
                     self._respond(_page(report, previews, "선택한 수정 적용을 되돌렸습니다. 복구 이력은 보존했습니다.", queue.snapshot()))
                     return
                 if self.path == "/queue/approve":
                     index = int(form.get("preview_index", ["-1"])[0])
                     if index < 0 or index >= len(previews):
                         raise ValueError("승인할 콘텐츠 초안을 찾을 수 없습니다.")
+                    preview = previews[index]
+                    fingerprint = _draft_fingerprint(preview)
+                    supplied = form.get("draft_fingerprint", [""])[0]
+                    if not supplied.isascii() or not hmac.compare_digest(supplied, fingerprint):
+                        raise ValueError("초안이 갱신되었습니다. 최신 화면에서 내용을 검토한 뒤 승인하세요.")
                     platform = form.get("platform", [""])[0]
                     local_time = datetime.strptime(form.get("scheduled_at", [""])[0], "%Y-%m-%dT%H:%M")
                     scheduled_at = local_time.replace(tzinfo=KST)
-                    preview = previews[index]
-                    preview_key = json.dumps(preview, ensure_ascii=False, sort_keys=True)
-                    content_id = "trend-" + hashlib.sha256(preview_key.encode("utf-8")).hexdigest()[:20]
+                    content_id = "trend-" + fingerprint[:20]
                     media_asset_id = form.get("media_asset_id", [""])[0]
                     privacy_level = form.get("privacy_level", [""])[0]
                     is_aigc = form.get("is_aigc", [""])[0] == "1"
@@ -2870,7 +3146,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default=os.getenv("TAK_AUTO_HOST", "127.0.0.1"), help="바인딩 주소 (클라우드: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=int(os.getenv("PORT", "8765")))
+    parser.add_argument("--check-draft-backup", type=Path, help="서버 실행 없이 복구용 JSON 백업을 검사합니다.")
     args = parser.parse_args(argv)
+    if args.check_draft_backup is not None:
+        try:
+            original = _read_preview_backup(args.check_draft_backup, validate_json=False)
+            previews = _validate_draft_restore(original)
+        except OSError:
+            parser.exit(1, "초안 백업 파일을 읽거나 검사할 수 없습니다.\n")
+        except ValueError as error:
+            parser.exit(1, f"{error}\n")
+        print(json.dumps({"draft_count": len(previews), "sha256": hashlib.sha256(original.encode("utf-8")).hexdigest()}))
+        return 0
     username = os.getenv("TAK_WEB_USERNAME", "").strip()
     password = os.getenv("TAK_WEB_PASSWORD", "")
     auth_configured = bool(username and password.strip())

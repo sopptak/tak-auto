@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts.check_trend_factory_deployment import (
-    check_deployment, validate_base_url, validate_health,
+    check_deployment, main, validate_base_url, validate_health,
 )
 
 
@@ -51,6 +51,42 @@ class TrendFactoryDeploymentSmokeTests(unittest.TestCase):
     def test_wrong_revision_fails_closed(self):
         self.assertIn("Deployed revision differs from expected commit.",
                       validate_health(self.healthy, expected_revision="abcdef012345"))
+
+    def test_queue_only_accepts_postgres_with_ephemeral_file_storage(self):
+        free = {
+            **self.healthy, "ready": False, "storage_persistent": False,
+            "storage_mode": "ephemeral_fallback", "queue_backend": "postgres", "queue_ready": True,
+        }
+        self.assertEqual(validate_health(free, queue_only=True), [])
+        self.assertTrue(validate_health(free))
+
+    def test_free_server_can_require_postgres_draft_readiness(self):
+        postgres = dict(self.healthy, ready=False, storage_persistent=False,
+                        storage_mode="ephemeral_fallback", queue_backend="postgres", queue_ready=True)
+        for draft_fields in ({}, {"draft_backend": "file", "drafts_persistent": True},
+                             {"draft_backend": "postgres", "drafts_persistent": False}):
+            with self.subTest(draft_fields=draft_fields):
+                self.assertIn(
+                    "PostgreSQL draft storage is not ready.",
+                    validate_health(dict(postgres, **draft_fields), queue_only=True, require_postgres_drafts=True),
+                )
+        self.assertEqual(validate_health(
+            dict(postgres, draft_backend="postgres", drafts_persistent=True),
+            queue_only=True, require_postgres_drafts=True,
+        ), [])
+
+    def test_queue_only_requires_real_postgres_and_keeps_safety_checks(self):
+        free = {**self.healthy, "queue_backend": "postgres", "queue_ready": True}
+        for key, value in (("queue_backend", "file"), ("queue_ready", 1),
+                           ("web_auth_configured", False), ("perplexity_configured", False),
+                           ("publishing_enabled", True)):
+            with self.subTest(key=key):
+                self.assertTrue(validate_health(dict(free, **{key: value}), queue_only=True))
+
+    def test_queue_only_cli_rejects_file_backend_even_when_service_is_ready(self):
+        response = FakeResponse(json.dumps({**self.healthy, "queue_backend": "file", "queue_ready": True}).encode())
+        with patch("scripts.check_trend_factory_deployment.urlopen", return_value=response):
+            self.assertEqual(main(["https://example.test", "--queue-only"]), 1)
 
     def test_missing_or_disabled_safety_controls_fail(self):
         for key, value in (
