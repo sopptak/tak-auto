@@ -59,6 +59,15 @@ class PostgresDocumentStoreTests(unittest.TestCase):
         with self.assertRaises(DocumentStoreError):
             store.write("publishing_queue", {})
 
+    def test_approval_archive_routes_to_private_document_without_queue_access(self):
+        with patch.dict("os.environ", {
+            "TAK_AUTO_DATA_BACKEND": "postgres", "TAK_AUTO_QUEUE_DSN": "private-dsn",
+        }), patch.object(app, "_document_store") as store:
+            archive = [{"status": "approved_only", "payload": {"title": "원고", "body": "본문"}}]
+            store.return_value.read.return_value = archive
+            self.assertEqual(app._read_json(app.APPROVAL_ARCHIVE_PATH, []), archive)
+            store.return_value.read.assert_called_once_with("approval_archive", [])
+
     def test_phase_one_files_route_to_postgres_when_configured(self):
         with patch.dict("os.environ", {
             "TAK_AUTO_DATA_BACKEND": "postgres", "TAK_AUTO_QUEUE_DSN": "private-dsn",

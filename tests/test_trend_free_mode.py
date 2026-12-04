@@ -7,6 +7,28 @@ from scripts.check_trend_factory_deployment import validate_health
 
 
 class FreeModeTests(unittest.TestCase):
+    def test_cloud_approval_archive_is_read_only_and_deduplicated(self):
+        archived = {"status": "approved_only", "payload": {
+            "title": "노1 승인 원고", "body": "복사할 본문 <script>alert(1)</script>",
+        }}
+        page = str(app._page({}, [], queue_snapshot={"items": [archived], "history": []},
+                             approval_archive=[archived]))
+        self.assertIn("노1 승인 기록 1건", page)
+        self.assertEqual(page.count('data-copy="legacy-approval-0"'), 1)
+        self.assertIn("복사할 본문 &lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertNotIn('복사할 본문 <script>', page)
+        self.assertNotIn('name="preview_index"', page)
+
+    def test_dashboard_loads_approval_archive_for_normal_page(self):
+        archived = {"status": "approved_only", "payload": {"title": "보관 원고", "body": "승인 당시 본문"}}
+        original_read = app._read_json
+        def read_document(path, default):
+            return [archived] if path == app.APPROVAL_ARCHIVE_PATH else original_read(path, default)
+        with patch.object(app, "_read_json", side_effect=read_document) as read_archive:
+            page = str(app._page({}, [], queue_snapshot={"items": [], "history": []}))
+        read_archive.assert_any_call(app.APPROVAL_ARCHIVE_PATH, [])
+        self.assertIn("승인 당시 본문", page)
+
     def test_laptop_one_approval_record_is_copyable_without_publishing(self):
         snapshot = {"items": [{"status": "approved_only", "payload": {
             "title": "확정 원고", "body": "승인 당시 본문 <script>alert(1)</script>",

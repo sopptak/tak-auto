@@ -85,6 +85,7 @@ CONFIGURED_DATA_DIR = Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))).e
 DATA_DIR, USING_EPHEMERAL_STORAGE = _resolve_writable_data_dir(CONFIGURED_DATA_DIR)
 TREND_PATH = DATA_DIR / "tak_auto_live_trends.json"
 PREVIEW_PATH = DATA_DIR / "tak_auto_content_previews.json"
+APPROVAL_ARCHIVE_PATH = DATA_DIR / "tak_auto_approval_archive.json"
 INSIGHTS_PATH = DATA_DIR / "tak_performance_insights.json"
 QUEUE_PATH = DATA_DIR / "tak_auto_publishing_queue.json"
 CONNECTION_CHECKS_PATH = DATA_DIR / "publishing_connection_checks.json"
@@ -223,6 +224,8 @@ def _content_document_key(path: Path) -> str | None:
         return "trends"
     if resolved == PREVIEW_PATH.resolve():
         return "previews"
+    if resolved == APPROVAL_ARCHIVE_PATH.resolve():
+        return "approval_archive"
     return None
 
 
@@ -1797,9 +1800,11 @@ class _CSPNonceHTML(str):
 def _page(
     report: dict | None, previews: list[dict], error: str = "",
     queue_snapshot: dict | None = None, connection_checks: dict | None = None,
-    import_values: dict | None = None,
+    import_values: dict | None = None, approval_archive: list[dict] | None = None,
 ) -> _CSPNonceHTML:
     script_nonce = secrets.token_urlsafe(18)
+    if approval_archive is None and queue_snapshot is not None:
+        approval_archive = _read_json(APPROVAL_ARCHIVE_PATH, [])
     import_values = import_values or {}
     import_title = escape(str(import_values.get("title", [""])[0]), quote=True)
     import_source = escape(str(import_values.get("source_url", [""])[0]), quote=True)
@@ -2097,18 +2102,24 @@ def _page(
   </details>
 </section>""")
     legacy_approval_cards = []
-    for row in (queue_snapshot or {}).get("items", []):
+    seen_approvals = set()
+    for row in [*(approval_archive or []), *((queue_snapshot or {}).get("items", []))]:
         if not isinstance(row, dict) or row.get("status") != "approved_only":
             continue
         payload = row.get("payload")
         if not isinstance(payload, dict):
             continue
+        title = str(payload.get("title") or "확정 원고")
+        body = str(payload.get("body") or "")
+        if not body or (title, body) in seen_approvals:
+            continue
+        seen_approvals.add((title, body))
         index = len(legacy_approval_cards)
         legacy_approval_cards.append(
-            f'<article class="draft"><h3>{escape(str(payload.get("title") or "확정 원고"))}</h3>'
+            f'<article class="draft"><h3>{escape(title)}</h3>'
             '<p class="meta">노1에서 승인 기록만 남긴 원고입니다. 이 기록은 외부에 게시하지 않습니다.</p>'
             f'<button type="button" class="secondary copy" data-copy="legacy-approval-{index}">승인 당시 원고 복사</button>'
-            f'<pre id="legacy-approval-{index}">{escape(str(payload.get("body") or ""))}</pre></article>'
+            f'<pre id="legacy-approval-{index}">{escape(body)}</pre></article>'
         )
     legacy_approval_html = (
         '<section class="toolbar free-only"><h2>노1 승인 기록 ' + str(len(legacy_approval_cards))

@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
-DOCUMENT_KEYS = frozenset({"trends", "previews"})
+DOCUMENT_KEYS = frozenset({"trends", "previews", "approval_archive"})
 
 
 class DocumentStoreError(RuntimeError):
