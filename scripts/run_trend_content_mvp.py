@@ -646,10 +646,11 @@ def _same_preview_topic(existing: dict, incoming: dict) -> bool:
 
 def _split_pasted_draft(text: str, include_shorts: bool = True) -> tuple[str, str]:
     """Split a copied Perplexity answer, requiring Shorts only when requested."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     heading = re.compile(
         r"^[ \t]{0,3}(?:#{1,6}[ \t]*)?(?:\*\*[ \t]*)?"
         r"(?P<section>블로그[ \t]*(?:원고|글|포스트)|(?:60[ \t]*초[ \t]*)?쇼츠[ \t]*(?:대본|스크립트))"
-        r"(?:[ \t]*\*\*)?[ \t]*[:：]?[ \t]*$", re.MULTILINE | re.IGNORECASE,
+        r"[ \t]*[:：]?(?:[ \t]*\*\*)?[ \t]*[:：]?[ \t]*$", re.MULTILINE | re.IGNORECASE,
     )
     matches = list(heading.finditer(text))
     if not matches or not matches[0].group("section").startswith("블로그"):
@@ -657,6 +658,8 @@ def _split_pasted_draft(text: str, include_shorts: bool = True) -> tuple[str, st
     if include_shorts and (len(matches) != 2 or "쇼츠" not in matches[1].group("section")):
         raise ValueError("쇼츠도 만들기로 선택했습니다. 답변에 '60초 쇼츠 대본'을 추가하세요.")
     if len(matches) > 2:
+        raise ValueError("답변에는 블로그 원고 제목을 한 번만 넣으세요.")
+    if len(matches) == 2 and "쇼츠" not in matches[1].group("section"):
         raise ValueError("답변에는 블로그 원고 제목을 한 번만 넣으세요.")
     blog_end = matches[1].start() if len(matches) == 2 else len(text)
     blog = text[matches[0].end():blog_end].strip()
@@ -666,29 +669,38 @@ def _split_pasted_draft(text: str, include_shorts: bool = True) -> tuple[str, st
 
 def _append_blog_footer(body: str, blog_url: str, keyword: str) -> str:
     """Add the configured blog link and a small topic hashtag set to the blog draft."""
-    text = body.strip()
-    hashtag_match = re.search(r"(?im)^\s*(?:해시태그|hashtags?)\s*[:：].*$", text)
-    provided_tag_line = hashtag_match.group(0).strip() if hashtag_match else ""
-    if hashtag_match:
-        text = (text[:hashtag_match.start()] + text[hashtag_match.end():]).rstrip()
-    if blog_url and not re.search(rf"(?im)^\s*(?:내 블로그|블로그 링크)\s*[:：]\s*{re.escape(blog_url)}\s*$", text):
-        text += f"\n\n내 블로그: {blog_url}"
-    tags = []
-    for word in re.findall(r"[가-힣A-Za-z0-9]{2,}", keyword):
-        if word not in tags and word not in {"그리고", "대한민국", "오늘의", "관련한"}:
-            tags.append(word)
-        if len(tags) == 5:
-            break
-    tag_line = provided_tag_line or ("해시태그: " + " ".join("#" + tag for tag in tags))
-    if tag_line.strip() != "해시태그:":
-        text += "\n\n" + tag_line
-    return text
+    footer_line = re.compile(r"^(?:[-*]\s+)?(?:\*\*\s*)?(?P<label>내 블로그|블로그 링크|해시태그|hashtags?)\s*(?:\*\*)?\s*[:：]\s*(?P<value>.*)$", re.IGNORECASE)
+    body_lines = []
+    suggested_tags = []
+    for line in body.splitlines():
+        match = footer_line.match(line.strip())
+        if match is None:
+            body_lines.append(line)
+        elif match["label"].casefold() not in {"내 블로그", "블로그 링크"}:
+            suggested_tags.extend(re.findall(r"#([가-힣A-Za-z0-9_]{1,40})\b", match["value"]))
+    keyword_tags = (word[:40] for word in re.findall(r"[가-힣A-Za-z0-9]+", keyword)
+                    if word not in {"그리고", "대한민국", "오늘의", "관련한"})
+    tags = list(dict.fromkeys([*suggested_tags, *keyword_tags]))[:5] or ["트렌드"]
+    return "\n\n".join(("\n".join(body_lines).strip(), f"내 블로그: {blog_url}",
+                       "해시태그: " + " ".join(f"#{tag}" for tag in tags)))
+
+
+def _saved_blog_url(previews: list[dict]) -> str:
+    for preview in previews:
+        url = _safe_http_url(preview.get("author_blog_url"))
+        if url and url.startswith("https://"):
+            return url
+    try:
+        legacy = _read_json(DATA_DIR / "tak_auto_preferences.json", {})
+    except (OSError, ValueError):
+        return ""
+    return (_safe_http_url(legacy.get("blog_url")) or "") if isinstance(legacy, dict) else ""
 
 
 def _official_source_url_from_answer(text: str) -> str | None:
     """Extract one explicitly labelled HTTPS publisher URL from a pasted answer."""
     lines = re.findall(
-        r"^[ \t]*(?:[-*][ \t]*)?(?:확인한[ \t]*)?공식[ \t]*원문[ \t]*URL[ \t]*[:：][ \t]*(.+?)[ \t]*$",
+        r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:확인한[ \t]*)?공식[ \t]*원문[ \t]*URL[ \t]*(?:\*\*)?[:：][ \t]*(.+?)[ \t]*$",
         text, re.MULTILINE | re.IGNORECASE,
     )
     if len(lines) != 1:
@@ -1748,8 +1760,8 @@ def _page(
     import_values = import_values or {}
     import_title = escape(str(import_values.get("title", [""])[0]), quote=True)
     import_source = escape(str(import_values.get("source_url", [""])[0]), quote=True)
-    saved_preferences = _read_json(DATA_DIR / "tak_auto_preferences.json", {})
-    import_blog_url = escape(str(import_values.get("blog_url", [saved_preferences.get("blog_url", "")])[0]), quote=True)
+    import_blog_url = escape(str(import_values.get("blog_url", [_saved_blog_url(previews)])[0]), quote=True)
+    import_shorts_checked = ' checked' if import_values.get("include_shorts", [""])[0] == "yes" else ''
     import_combined = escape(str(import_values.get("combined_body", [""])[0]))
     import_blog = escape(str(import_values.get("blog_body", [""])[0]))
     import_shorts = escape(str(import_values.get("shorts_body", [""])[0]))
@@ -1793,7 +1805,7 @@ def _page(
         + '</ul></section>'
         if media_assets else ""
     )
-    error_html = f'<div class="error">{escape(error)}</div>' if error else ""
+    error_html = f'<div class="error" role="alert">{escape(error)}</div>' if error and not import_values else ""
     if not report:
         report = {}
     trends = report.get("trends", [])
@@ -1815,12 +1827,9 @@ def _page(
             for i, url in enumerate(_safe_http_urls(item.get("source_urls", [])), 1)
         )
         prompt = _free_perplexity_prompt(item, include_shorts=False) if item.get("origin") == "tak-scout" else ""
-        prompt_source = next((url for url in _safe_http_urls(item.get("source_urls", [])) if url.startswith("https://")), "")
-        publisher_source = prompt_source if urlparse(prompt_source).hostname not in {"news.google.com", "news.ycombinator.com"} else ""
         prompt_html = (
-            '<details><summary>이 주제로 무료 원고 만들기</summary>'
-            f'<button type="button" class="prepare-import" data-copy="prompt-{index}" data-import-title="{escape(str(item.get("keyword", "")), quote=True)}" '
-            f'data-import-source="{escape(publisher_source, quote=True)}">요청문 복사하고 Perplexity 열기</button>'
+            f'<button type="button" class="prepare-import" data-copy="prompt-{index}" data-import-title="{escape(str(item.get("keyword", ""))[:200], quote=True)}">이 주제로 무료 원고 만들기</button>'
+            '<details><summary>요청문 보기 · 직접 복사</summary>'
             f'<pre id="prompt-{index}">{escape(prompt)}</pre>'
             '<p class="meta">열린 Perplexity 탭에 요청문을 붙여 넣으세요. 공식 기사 원문과 날짜를 확인한 다음, '
             '이 탭 아래의 원고 칸에 답변 전체를 붙여 넣으면 됩니다.</p>'
@@ -1837,7 +1846,7 @@ def _page(
   <p class="hook">쇼츠 후킹: {escape(str(item.get('shorts_hook', '')))}</p>
   <p class="meta">{sources}</p>
   {prompt_html}
-  <form method="post" action="/generate"><input type="hidden" name="index" value="{index}">
+  <form method="post" action="/generate" class="stage-two"><input type="hidden" name="index" value="{index}">
     {scout_age_html}
     {''.join(f'<label class="meta"><input type="checkbox" name="insight_id" value="{escape(row.insight_id, quote=True)}"> 성과 참고: {escape(row.platform)} · {escape(row.metric)} · {escape(row.result)} · 표본 {row.sample_size}건</label>' for row in accepted_insights if item.get("origin") != "tak-scout")}
     <p class="meta">사람이 승인한 과거 성과를 선택하면 후킹·구성 참고자료로만 반영합니다. 선택하지 않아도 생성할 수 있습니다. 최대 5개.</p>
@@ -2014,7 +2023,7 @@ def _page(
   <h3>네이버 블로그 · {escape(str(blog.get('title', '')))}</h3>
   <button type="button" class="secondary copy" data-copy="blog-{len(preview_cards)}">블로그 원고 복사</button>
   <pre id="blog-{len(preview_cards)}">{escape(str(blog.get('body', '')))}</pre>
-  <h3>유튜브 쇼츠 · {len(shorts)}편</h3>
+  {f'<h3>유튜브 쇼츠 · {len(shorts)}편</h3>' if shorts else ''}
   {"".join(f'<div class="draft"><b>{escape(str(row.get("title", "")))}</b><p><b>첫 3초 후킹</b>: {escape(str(row.get("hook", "")))}</p><button type="button" class="secondary copy" data-copy="short-{len(preview_cards)}-{i}">쇼츠 대본 복사</button><pre id="short-{len(preview_cards)}-{i}">{escape(str(row.get("body", "")))}</pre></div>' for i, row in enumerate(shorts))}
   <div class="stage-two">
   {"".join(f'<div class="draft"><b>{label}</b><button type="button" class="secondary copy" data-copy="caption-{len(preview_cards)}-{i}">문안 복사</button><pre id="caption-{len(preview_cards)}-{i}">{escape(str(shorts[i].get(field, "")))}</pre></div>' for i in range(len(shorts)) for label, field in [("YouTube 설명란", "youtube_description"), ("Instagram 릴스 문안", "instagram_caption"), ("TikTok 설명문", "tiktok_caption")])}
@@ -2087,15 +2096,16 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <form method="post" action="/scout/import"><button type="submit">저장된 후보 불러오기</button></form>
 <label>다른 곳에서 받은 탁스카우트 JSON <input id="scout-pack" type="file" accept=".json,application/json"></label>
 <button type="button" id="scout-import">파일 불러오기</button><p id="scout-import-status" role="status"></p></details>
-<p class="meta">원하는 후보의 <b>이 주제로 무료 원고 만들기</b>를 누르세요. 후보를 모으지 못한 경우 위의 무료 후보 가져오기를 이용하세요.</p></section>
+<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" form="perplexity-draft-form" name="include_shorts" value="yes"{import_shorts_checked}>쇼츠 대본도 함께 만들기</label>
+<p class="meta">원하는 후보의 <b>이 주제로 무료 원고 만들기</b>를 누르세요.</p></section>
 <h2>탁스카우트 후보 {len(trends)}개</h2><div class="grid">{''.join(cards) or '<p>아직 후보가 없습니다. 위의 무료 후보 가져오기를 누르세요.</p>'}</div>
 <section class="toolbar" id="free-import"><h2>3. Perplexity 답변 붙여넣기</h2>
 <p>블로그 원고가 기본입니다. 후보 선택 후 Perplexity 답변 전체를 한 칸에 붙여 넣으세요. 쇼츠는 필요할 때만 선택합니다.</p>
-<form method="post" action="/perplexity/import">
+<form method="post" action="/perplexity/import" id="perplexity-draft-form">
 <p id="free-import-status" class="meta" role="status"></p>
+{f'<p id="free-import-error" class="error" role="alert" tabindex="-1">{escape(error)}</p>' if error and import_values else ''}
 <label>내 블로그 주소 <input name="blog_url" type="url" value="{import_blog_url}" placeholder="https://blog.naver.com/내아이디" required><span class="meta">처음 한 번 입력하면 저장되어 다음에도 자동으로 채워집니다.</span></label>
-<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" name="include_shorts" value="yes">쇼츠 대본도 함께 만들기</label>
-<details><summary>제목·원문 주소 직접 수정 (선택)</summary>
+<details id="free-import-source"{' open' if not import_title or (error and import_values) else ''}><summary>제목·원문 주소 직접 입력 또는 수정</summary>
 <label>원고 제목 <input name="title" maxlength="200" value="{import_title}"></label>
 <label>확인한 공식 원문 URL <input name="source_url" type="url" value="{import_source}"></label>
 <p class="meta">원문 주소는 답변의 '확인한 공식 원문 URL:' 줄에서 자동으로 찾습니다. 후보 제목은 자동 입력됩니다.</p></details>
@@ -2153,25 +2163,25 @@ document.querySelectorAll('form[action="/discover"], form[action="/generate"], f
     if (submitButton) {{ submitButton.disabled = true; submitButton.textContent = "요청 중..."; }}
   }});
 }});
-const importForm = document.querySelector('form[action="/perplexity/import"]');
+const importForm = document.getElementById("perplexity-draft-form");
 const shortsChoice = importForm.elements.namedItem("include_shorts");
-const blogLink = importForm.elements.namedItem("blog_url");
+const importError = document.getElementById("free-import-error");
+if (importError) importError.focus();
 function updateFreePrompt(button) {{
   const prompt = document.getElementById(button.dataset.copy);
   if (!prompt) return;
-  let value = prompt.dataset.basePrompt || prompt.innerText;
+  let value = prompt.dataset.basePrompt || prompt.textContent;
   prompt.dataset.basePrompt = value;
-  value = value.replace("[내 블로그 주소]", blogLink.value.trim() || "[내 블로그 주소]");
-  value = value.replace(new RegExp(String.fromCharCode(10) + "## 60초 쇼츠 대본" + String.fromCharCode(10) + "[\\s\\S]*$"), "");
+  value = value.replace("블로그 링크: [내 블로그 주소]" + String.fromCharCode(10), "");
   if (shortsChoice.checked) value += String.fromCharCode(10) + "## 60초 쇼츠 대본" + String.fromCharCode(10) + "6개 장면마다 시간, 화면, 자막, 내레이션을 적어 주세요.";
+  prompt.textContent = value;
   return value;
 }}
-shortsChoice.addEventListener("change", () => {{
+function updateFreePrompts() {{
   document.querySelectorAll("button.prepare-import").forEach((button) => updateFreePrompt(button));
-}});
-blogLink.addEventListener("input", () => {{
-  document.querySelectorAll("button.prepare-import").forEach((button) => updateFreePrompt(button));
-}});
+}}
+shortsChoice.addEventListener("change", updateFreePrompts);
+updateFreePrompts();
 importForm.addEventListener("submit", (event) => {{
   const combined = importForm.elements.namedItem("combined_body").value.trim();
   const separate = importForm.elements.namedItem("blog_body").value.trim() || importForm.elements.namedItem("shorts_body").value.trim();
@@ -2180,26 +2190,41 @@ importForm.addEventListener("submit", (event) => {{
     document.getElementById("free-import-status").textContent = "입력 방식이 겹칩니다. 답변 전체 또는 개별 입력 중 하나만 남겨 주세요. 입력한 내용은 그대로 유지했습니다.";
   }}
 }});
+async function copyText(text) {{
+  try {{
+    await navigator.clipboard.writeText(text);
+    return true;
+  }} catch (_) {{
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    try {{
+      area.select();
+      return document.execCommand("copy");
+    }} catch (_) {{
+      return false;
+    }} finally {{
+      area.remove();
+    }}
+  }}
+}}
 document.addEventListener("click", async (event) => {{
   const button = event.target.closest("button.prepare-import");
   if (!button) return;
-  window.open("https://www.perplexity.ai/", "_blank", "noopener,noreferrer");
-  const form = document.querySelector('form[action="/perplexity/import"]');
-  form.elements.namedItem("title").value = button.dataset.importTitle;
-  form.elements.namedItem("source_url").value = button.dataset.importSource;
+  importForm.elements.namedItem("title").value = button.dataset.importTitle;
+  importForm.elements.namedItem("source_url").value = "";
+  document.getElementById("free-import-source").open = false;
   const prompt = document.getElementById(button.dataset.copy);
-  const promptText = updateFreePrompt(button);
-  let copied = false;
-  try {{ await navigator.clipboard.writeText(promptText || ""); copied = true; }} catch (_) {{
-    try {{
-    const area = document.createElement("textarea");
-    area.value = promptText || "";
-    document.body.appendChild(area); area.select(); copied = document.execCommand("copy"); area.remove();
-    }} catch (_) {{ copied = false; }}
+  const copied = copyText(updateFreePrompt(button) || "");
+  window.open("https://www.perplexity.ai/", "_blank", "noopener,noreferrer");
+  document.getElementById("free-import-status").textContent = "선택한 주제: " + button.dataset.importTitle
+    + " · Perplexity 답변 전체를 아래 칸에 붙여 넣으세요.";
+  if (await copied) {{
+    document.getElementById("free-import").scrollIntoView();
+  }} else if (prompt) {{
+    prompt.closest("details").open = true;
+    prompt.scrollIntoView();
   }}
-  document.getElementById("free-import-status").textContent = (copied ? "요청문을 복사했습니다. " : "요청문을 자동 복사하지 못했습니다. 화면의 요청문을 직접 복사하세요. ")
-    + "Perplexity에서 공식 원문과 날짜를 확인하고 답변 전체를 붙여 넣으세요. 공식 원문 주소는 답변에서 자동으로 읽습니다.";
-  document.getElementById("free-import").scrollIntoView();
 }});
 const restorePreview = document.getElementById("restore-preview-backup");
 if (restorePreview) restorePreview.addEventListener("click", async () => {{
@@ -2228,20 +2253,9 @@ document.addEventListener("click", async (event) => {{
   if (!button) return;
   const target = document.getElementById(button.dataset.copy);
   if (!target) return;
-  const text = target.innerText;
-  try {{
-    await navigator.clipboard.writeText(text);
-    button.textContent = "복사 완료";
-    button.classList.add("done");
-  }} catch (_) {{
-    const area = document.createElement("textarea");
-    area.value = text;
-    document.body.appendChild(area);
-    area.select();
-    const copied = document.execCommand("copy");
-    area.remove();
-    button.textContent = copied ? "복사 완료" : "텍스트를 직접 선택하세요";
-  }}
+  const copied = await copyText(target.textContent);
+  button.textContent = copied ? "복사 완료" : "텍스트를 직접 선택하세요";
+  button.classList.toggle("done", copied);
 }});
 const uploadButton = document.getElementById("upload-media");
 if (uploadButton) uploadButton.addEventListener("click", async () => {{
@@ -2882,18 +2896,16 @@ def create_handler():
                     source = _safe_http_url(source_input) if source_input else _official_source_url_from_answer(combined_body or blog_body)
                     if not title or len(title) > 200:
                         raise ValueError("먼저 후보에서 주제를 선택하세요. 제목을 직접 입력해도 됩니다.")
-                    if not source or not source.startswith("https://"):
+                    if not source or not source.startswith("https://") or (urlparse(source).hostname or "").lower().rstrip(".") in {"news.google.com", "news.ycombinator.com"}:
                         raise ValueError("답변에 '확인한 공식 원문 URL: https://...' 줄을 포함하거나 원문 주소를 직접 입력하세요.")
                     blog_url_input = form.get("blog_url", [""])[0].strip()
                     if not blog_url_input:
-                        blog_url_input = str(_read_json(DATA_DIR / "tak_auto_preferences.json", {}).get("blog_url", "")).strip()
+                        blog_url_input = _saved_blog_url(previews)
                     blog_url = _safe_http_url(blog_url_input) if blog_url_input else ""
                     if blog_url_input and (not blog_url or not blog_url.startswith("https://")):
                         raise ValueError("내 블로그 주소는 HTTPS 링크로 입력하세요.")
                     if not blog_url:
                         raise ValueError("내 블로그 주소를 한 번 입력해 주세요. 다음부터는 자동으로 채워집니다.")
-                    if blog_url:
-                        _write_json(DATA_DIR / "tak_auto_preferences.json", {"blog_url": blog_url})
                     if not 300 <= len(blog_body) <= 8000:
                         raise ValueError("블로그 원고는 300~8000자로 입력하세요.")
                     if shorts_body and not 50 <= len(shorts_body) <= 8000:
@@ -2906,6 +2918,7 @@ def create_handler():
                         "keyword": title, "knowledge_id": "trend-preview-" + identity,
                         "created_at": utc_now(), "status": "preview_only_not_approved",
                         "content_model": "perplexity-free-paste",
+                        "author_blog_url": blog_url,
                         "warning": "Perplexity 무료 웹 검색에서 붙여넣은 미승인 초안입니다. 원문 사실과 최신성을 사람이 확인한 뒤 수동 게시하세요.",
                         "blog": {"title": title, "body": blog_body},
                         "shorts": ([{"title": title, "body": shorts_body}] if shorts_body else []),

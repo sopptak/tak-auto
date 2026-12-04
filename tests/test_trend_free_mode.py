@@ -13,7 +13,7 @@ class FreeModeTests(unittest.TestCase):
                               "published_at": "2026-11-30T00:00:00+00:00"}]}
         page = str(app._page(report, [], queue_snapshot={"items": []}))
         self.assertIn('data-import-title="기사 &quot;제목&quot;"', page)
-        self.assertIn('data-import-source=""', page)
+        self.assertNotIn('data-import-source=', page)
         self.assertIn("원문 주소는 답변의", page)
         self.assertIn('name="include_shorts"', page)
         self.assertIn('name="blog_url"', page)
@@ -81,6 +81,9 @@ class FreeModeTests(unittest.TestCase):
     def test_official_source_extraction_and_blog_footer(self):
         answer = "## 블로그 원고\n본문\n확인한 공식 원문 URL: https://publisher.example/story\n발표 날짜: 2026-11-30"
         self.assertEqual(app._official_source_url_from_answer(answer), "https://publisher.example/story")
+        bold_answer = "**블로그 원고:**\r\n본문\r\n- **확인한 공식 원문 URL:** [원문](https://publisher.example/story)"
+        self.assertEqual(app._official_source_url_from_answer(bold_answer), "https://publisher.example/story")
+        self.assertTrue(app._split_pasted_draft(bold_answer, include_shorts=False)[0].startswith("본문"))
         self.assertIsNone(app._official_source_url_from_answer("공식 원문 URL: https://news.google.com/story"))
         blog = app._append_blog_footer("본문", "https://blog.example/me", "새 기술 발표 소식")
         self.assertIn("내 블로그: https://blog.example/me", blog)
@@ -88,6 +91,8 @@ class FreeModeTests(unittest.TestCase):
         self.assertGreaterEqual(blog.count("#"), 3)
         self.assertLess(blog.rfind("내 블로그:"), blog.rfind("해시태그:"))
         self.assertTrue(blog.endswith("#기술 #발표 #소식"))
+        cleaned = app._append_blog_footer("본문\n**블로그 링크:** https://wrong.example\n**해시태그:** #새소식 #새소식", "https://blog.example/me", "주제")
+        self.assertEqual(cleaned, "본문\n\n내 블로그: https://blog.example/me\n\n해시태그: #새소식 #주제")
 
     def test_free_mode_blocks_paid_provider_even_with_key(self):
         with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true", "TAK_SCOUT_PERPLEXITY_API_KEY": "unused"}), patch.object(app.PerplexityResearchProvider, "from_environment") as provider:
@@ -271,12 +276,12 @@ class FreeModeTests(unittest.TestCase):
                     self.assertIn('href="#free-import"', html)
                     self.assertIn('id="saved-drafts"', html)
                     self.assertIn("탁스카우트 검증 주제", html)
-                    self.assertIn("요청문 복사", html)
-                    self.assertIn("요청문 복사하고 Perplexity 열기", html)
+                    self.assertIn("요청문 보기 · 직접 복사", html)
+                    self.assertIn("이 주제로 무료 원고 만들기", html)
                     self.assertIn("원고를 따로 붙여넣기 (선택)", html)
                     self.assertIn("입력한 내용은 그대로 유지했습니다", html)
-                    self.assertIn('data-import-source="https://example.com/scout"', html)
-                    self.assertIn('form.elements.namedItem("source_url").value = button.dataset.importSource', html)
+                    self.assertNotIn('data-import-source=', html)
+                    self.assertIn('importForm.elements.namedItem("source_url").value = ""', html)
                     self.assertIn("공식 원문을 확인할 수 없으면", html)
                     self.assertNotIn("잘못된 주소", html)
                     upload = Request(origin + "/scout/import", data=json.dumps(scout_pack).encode(), headers={
@@ -428,7 +433,8 @@ class FreeModeTests(unittest.TestCase):
                     self.assertEqual(blog_only["shorts"], [])
                     self.assertIn("내 블로그: https://blog.example/my-page", blog_only["blog"]["body"])
                     self.assertIn("해시태그:", blog_only["blog"]["body"])
-                    saved_settings_page = app._page({}, [], queue_snapshot={"items": []})
+                    (root / "tak_auto_preferences.json").unlink()
+                    saved_settings_page = app._page({}, app._read_json(app.PREVIEW_PATH, []), queue_snapshot={"items": []})
                     self.assertIn('value="https://blog.example/my-page"', saved_settings_page)
                     provider.assert_not_called()
                 finally:
