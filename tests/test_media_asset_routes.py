@@ -137,6 +137,27 @@ class MediaAssetRouteTests(unittest.TestCase):
             documents.return_value.write.assert_called_once_with("previews", backup)
         self.assertFalse(preview_path.exists())
 
+    def test_draft_merge_uses_shared_postgres_documents_without_overwriting_existing(self):
+        preview_path = self.data_dir / "postgres-backed-previews.json"
+        current = [{"keyword": "노2 원고", "blog": {"title": "기존", "body": "보존"}}]
+        laptop_one = {"keyword": "노1 원고", "blog": {"title": "확정", "body": "추가"},
+                      "manual_edited_at": "2026-11-30T09:00:00Z"}
+        request = Request(
+            self.base_url + "/previews/restore?merge=1",
+            data=json.dumps([current[0], laptop_one], ensure_ascii=False).encode("utf-8"),
+            headers={"Authorization": self.auth, "Content-Type": "application/json",
+                     "Origin": "https://tak-auto.example.test"},
+        )
+        with patch.dict("os.environ", {
+            "TAK_AUTO_DATA_BACKEND": "postgres", "TAK_AUTO_DRAFT_BACKEND": "file",
+        }), patch.object(app, "PREVIEW_PATH", preview_path), patch.object(app, "_document_store") as documents:
+            documents.return_value.read.return_value = current
+            with urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 201)
+                self.assertEqual(json.load(response), {"restored": 1, "unchanged": 1})
+            documents.return_value.write.assert_called_once_with("previews", [current[0], laptop_one])
+        self.assertFalse(preview_path.exists())
+
     def test_draft_restore_round_trip_preserves_review_history_and_refuses_overwrite(self):
         source = self.data_dir / "previews.json"
         backup = [{
