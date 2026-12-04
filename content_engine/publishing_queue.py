@@ -539,7 +539,7 @@ def queue_dashboard(
 ) -> str:
     items = list(snapshot.get("items", []))
     history = list(snapshot.get("history", []))
-    statuses = ("pending approval", "scheduled", "processing", "needs_review", "published", "failed", "rejected")
+    statuses = ("pending approval", "approved_only", "scheduled", "processing", "needs_review", "published", "failed", "rejected")
     counts = {status: sum(row.get("status") == status for row in items) for status in statuses}
     counts["pending approval"] = pending_approvals
     cards = []

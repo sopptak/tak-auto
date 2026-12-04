@@ -78,6 +78,19 @@ class TrendContentHealthTests(unittest.TestCase):
                     server.assert_not_called()
                 self.assertEqual(error.exception.code, 2)
 
+    def test_free_loopback_health_is_ready_without_public_web_login(self):
+        environ = {
+            "TAK_AUTO_FREE_MODE": "true", "TAK_AUTO_PUBLISHING_ENABLED": "false",
+            "TAK_AUTO_DATA_BACKEND": "file", "TAK_AUTO_DRAFT_BACKEND": "file",
+            "TAK_AUTO_QUEUE_BACKEND": "file",
+        }
+        with patch("scripts.run_trend_content_mvp.USING_EPHEMERAL_STORAGE", False):
+            self.assertFalse(_health_payload(environ)["ready"])
+            local = _health_payload(environ, local_bind=True)
+        self.assertTrue(local["ready"])
+        self.assertFalse(local["web_auth_configured"])
+        self.assertFalse(local["publishing_enabled"])
+
     def test_readiness_requires_persistent_storage(self):
         environ = {
             "TAK_SCOUT_PERPLEXITY_API_KEY": "configured",

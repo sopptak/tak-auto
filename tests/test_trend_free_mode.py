@@ -7,6 +7,17 @@ from scripts.check_trend_factory_deployment import validate_health
 
 
 class FreeModeTests(unittest.TestCase):
+    def test_laptop_one_approval_record_is_copyable_without_publishing(self):
+        snapshot = {"items": [{"status": "approved_only", "payload": {
+            "title": "확정 원고", "body": "승인 당시 본문 <script>alert(1)</script>",
+        }}], "history": []}
+        with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true", "TAK_AUTO_PUBLISHING_ENABLED": "false"}):
+            page = str(app._page({}, [], queue_snapshot=snapshot))
+        self.assertIn("노1 승인 기록 1건", page)
+        self.assertIn('data-copy="legacy-approval-0"', page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertNotIn("승인 당시 본문 <script>", page)
+
     def test_laptop_one_reviewed_draft_survives_shared_import(self):
         legacy = {
             "keyword": "같은 기사", "source_urls": ["https://example.com/article"],

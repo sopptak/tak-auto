@@ -805,7 +805,7 @@ def _manual_trend(form: dict) -> dict:
     }
 
 
-def _health_payload(environ=None) -> dict[str, object]:
+def _health_payload(environ=None, *, local_bind: bool = False) -> dict[str, object]:
     values = os.environ if environ is None else environ
     raw_revision = str(values.get("RENDER_GIT_COMMIT", "")).strip().lower()
     revision = raw_revision[:12] if len(raw_revision) == 40 and all(char in "0123456789abcdef" for char in raw_revision) else None
@@ -863,7 +863,7 @@ def _health_payload(environ=None) -> dict[str, object]:
         "documents_ready": documents_ready,
         "draft_backend": draft_backend if draft_backend in {"file", "postgres"} else "invalid",
         "drafts_persistent": drafts_ready,
-        "ready": (perplexity_ready or _free_mode(values)) and auth_ready and storage_persistent and queue_ready
+        "ready": (perplexity_ready or _free_mode(values)) and (auth_ready or local_bind) and storage_persistent and queue_ready
         and (not publishing_enabled or publisher_configured),
         "revision": revision,
     }
@@ -2096,6 +2096,24 @@ def _page(
     </form>
   </details>
 </section>""")
+    legacy_approval_cards = []
+    for row in (queue_snapshot or {}).get("items", []):
+        if not isinstance(row, dict) or row.get("status") != "approved_only":
+            continue
+        payload = row.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        index = len(legacy_approval_cards)
+        legacy_approval_cards.append(
+            f'<article class="draft"><h3>{escape(str(payload.get("title") or "확정 원고"))}</h3>'
+            '<p class="meta">노1에서 승인 기록만 남긴 원고입니다. 이 기록은 외부에 게시하지 않습니다.</p>'
+            f'<button type="button" class="secondary copy" data-copy="legacy-approval-{index}">승인 당시 원고 복사</button>'
+            f'<pre id="legacy-approval-{index}">{escape(str(payload.get("body") or ""))}</pre></article>'
+        )
+    legacy_approval_html = (
+        '<section class="toolbar free-only"><h2>노1 승인 기록 ' + str(len(legacy_approval_cards))
+        + '건</h2>' + ''.join(legacy_approval_cards) + '</section>'
+    ) if legacy_approval_cards else ''
     generated = escape(str(report.get("researched_at", "아직 조사 전")))
     rendered_page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="tak-local-csrf-token" content="{_LOCAL_CSRF_TOKEN}">
@@ -2182,6 +2200,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p><label>초안 백업 JSON <input type="file" id="preview-backup-file" accept=".json,application/json"></label>
 <button type="button" id="restore-preview-backup" data-merge="{'yes' if previews else 'no'}">{'기존 원고와 합치기' if previews else '초안 복구'}</button></p>
 <p id="preview-restore-result" class="meta" role="status"></p></details>
+{legacy_approval_html}
 <div class="stage-two"><p><a href="/queue/diagnostics">게시 대기열 상태 진단</a> · 저장된 승인 정보와 게시 이력을 읽기 전용으로 확인합니다.</p>\n{queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}</div>
 </main><script nonce="{script_nonce}">
 document.getElementById("scout-import").addEventListener("click", async () => {{
@@ -2584,7 +2603,8 @@ def create_handler():
 
         def _dispatch_get(self):
             if self.path == "/health":
-                self._respond(json.dumps(_health_payload()), content_type="application/json; charset=utf-8")
+                local_bind = self.server.server_address[0] in {"127.0.0.1", "::1", "localhost"}
+                self._respond(json.dumps(_health_payload(local_bind=local_bind)), content_type="application/json; charset=utf-8")
                 return
             request_path = urlparse(self.path).path
             media_prefix = "/media/assets/"

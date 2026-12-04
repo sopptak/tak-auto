@@ -42,6 +42,14 @@ class PublishingQueueAuditTests(unittest.TestCase):
         self.assertEqual(report["history_count"], 1)
         self.assertEqual(report["status_counts"]["published"], 1)
 
+    def test_laptop_one_review_only_approval_remains_readable(self):
+        data = copy.deepcopy(self.data)
+        data["items"][0]["status"] = "approved_only"
+        report = self.audit(data)
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["status_counts"]["approved_only"], 1)
+        self.assertNotIn("status_invalid", self.codes(report))
+
     def test_corrupt_approval_payload_schedule_and_counts_are_blocked(self):
         changes = (
             ("payload", {"body": "secret-token-sentinel"}, "content_integrity_invalid"),

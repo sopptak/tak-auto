@@ -13,7 +13,7 @@ from .publishing_queue import MAX_ATTEMPTS, PLATFORMS, _attempt_count, _matches_
 
 MAX_AUDIT_BYTES = 16 * 1024 * 1024
 MAX_FINDINGS = 200
-STATUSES = ("scheduled", "processing", "needs_review", "published", "failed", "rejected")
+STATUSES = ("approved_only", "scheduled", "processing", "needs_review", "published", "failed", "rejected")
 KEY_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 
