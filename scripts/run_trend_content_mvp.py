@@ -33,6 +33,7 @@ from content_engine.generator import generate_content_bundle
 from tak_scout.collector import collect_all, dedupe_candidates, load_sources
 from tak_scout.trend_scoring import rank_trend_candidates
 from content_engine.media_assets import MediaAssetError, MediaAssetStore, is_public_https_origin
+from content_engine.news_digest_shorts import NewsDigestPlanError, build_news_digest_storyboard
 from content_engine.publishing_connections import (
     VERIFY_PLATFORMS, connection_dashboard, publishing_connection_statuses,
     verify_publishing_connection,
@@ -2030,6 +2031,7 @@ def _page(
     )
     finalized_copy = ""
     finalized_html = ""
+    storyboard_html = ""
     if finalized_today:
         finalized_copy = "오늘의 뉴스 요약 확정본 · " + str(finalized_brief.get("date") or "") + "\n\n" + "\n\n".join(
             f"{index}. {row['title']}\n{row['summary']}\n발행일: {row['published']}\n원문: {row['source_url']}"
@@ -2045,6 +2047,26 @@ def _page(
             ) + '</ol>'
             f'<pre id="finalized-news-copy" hidden>{escape(finalized_copy)}</pre>'
         )
+        try:
+            storyboard = build_news_digest_storyboard(finalized_brief, today=datetime.now(KST).date())
+        except NewsDigestPlanError:
+            storyboard = None
+        if storyboard:
+            storyboard_copy = "\n\n".join(
+                f"{video['title']}\n첫 장면: {video['opening']}\n\n" + "\n\n".join(
+                    f"뉴스 {story['number']}. {story['headline']}\n내레이션 초안: {story['narration_draft']}\n원문: {story['source_url']}"
+                    for story in video["stories"]
+                ) + f"\n\n마무리: {video['closing']}"
+                for video in storyboard["videos"]
+            )
+            storyboard_html = (
+                '<details><summary>쇼츠 구성안 · 검토 필요</summary>'
+                f'<p>{storyboard["video_count"]}편으로 나눴습니다. 긴 제목·요약 {storyboard["needs_shortening_count"]}건은 영상 길이에 맞게 줄여야 합니다. '
+                '이 구성안은 영상이나 게시물이 아닙니다.</p>'
+                '<button type="button" class="secondary copy" data-copy="news-storyboard-copy">쇼츠 구성안 복사</button> '
+                '<a href="/news-brief/shorts-plan.json">구성안 JSON 내려받기</a>'
+                f'<pre id="news-storyboard-copy">{escape(storyboard_copy)}</pre></details>'
+            )
     accepted_insights = [
         row for row in load_insights(INSIGHTS_PATH)
         if row.status == STATUS_ACCEPTED and row.result != "INSUFFICIENT_SAMPLE"
@@ -2422,6 +2444,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <details class="toolbar" id="daily-news"><summary>{brief_heading}</summary>
 <p class="meta">최근 7일 공개 피드의 후보입니다. 원문과 날짜를 직접 확인하고 요약을 고친 뒤 저장하세요. 확인 전 문구는 게시·쇼츠 제작에 쓰지 마세요.</p>
 {finalized_html}
+{storyboard_html}
 <p>검토한 요약: {len(reviewed_entries)}개 / 확정 가능: 5~10개</p>
 {f'<details><summary>저장한 검토 요약 ({len(reviewed_entries)}개)</summary><ol>{reviewed_cards}</ol></details>' if reviewed_entries else ''}
 {f'<form method="post" action="/news-brief/finalize"><button type="submit">검토한 뉴스 요약 확정</button></form>' if 5 <= len(reviewed_entries) <= 10 else ''}
@@ -2941,6 +2964,20 @@ def create_handler():
                         json.dumps(finalized, ensure_ascii=False, indent=2) + "\n",
                         content_type="application/json; charset=utf-8",
                         attachment="tak_auto_daily_news_brief.json",
+                    )
+                return
+            if request_path == "/news-brief/shorts-plan.json":
+                report = _read_json(TREND_PATH, {})
+                finalized = (report.get("daily_brief") or {}).get("finalized")
+                try:
+                    storyboard = build_news_digest_storyboard(finalized, today=datetime.now(KST).date())
+                except NewsDigestPlanError:
+                    self._respond("오늘 확정한 뉴스 요약이 없습니다.", 404, "text/plain; charset=utf-8")
+                else:
+                    self._respond(
+                        json.dumps(storyboard, ensure_ascii=False, indent=2) + "\n",
+                        content_type="application/json; charset=utf-8",
+                        attachment="tak_auto_news_shorts_storyboard.json",
                     )
                 return
             oauth_prefix = "/connections/oauth/"

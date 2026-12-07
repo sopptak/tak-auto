@@ -276,6 +276,11 @@ class FreeModeTests(unittest.TestCase):
                         finalized = json.loads(response.read())
                     self.assertEqual(len(finalized["entries"]), 5)
                     self.assertEqual(finalized["date"], today)
+                    with urlopen(origin + "/news-brief/shorts-plan.json", timeout=5) as response:
+                        storyboard = json.loads(response.read())
+                    self.assertEqual(storyboard["video_count"], 1)
+                    self.assertEqual(storyboard["status"], "review_required_before_video")
+                    self.assertIn("쇼츠 구성안 복사", str(app._page(app._read_json(app.TREND_PATH, {}), [], queue_snapshot={"items": []})))
                     post("/manual", {"keyword": "별도 직접 입력 주제", "source_url": "https://example.com/manual",
                                      "facts": "첫 번째 확인한 근거 자료입니다.\n두 번째 확인한 근거 자료입니다.\n세 번째 확인한 근거 자료입니다."})
                     self.assertEqual(app._read_json(app.TREND_PATH, {})["daily_brief"]["finalized"], finalized)
@@ -290,6 +295,10 @@ class FreeModeTests(unittest.TestCase):
                         urlopen(origin + "/news-brief/final.json", timeout=5)
                     self.assertEqual(removed.exception.code, 404)
                     removed.exception.close()
+                    with self.assertRaises(HTTPError) as missing_plan:
+                        urlopen(origin + "/news-brief/shorts-plan.json", timeout=5)
+                    self.assertEqual(missing_plan.exception.code, 404)
+                    missing_plan.exception.close()
                     provider.assert_not_called()
                 finally:
                     server.shutdown()

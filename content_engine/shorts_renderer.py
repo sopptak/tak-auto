@@ -27,7 +27,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -240,6 +240,7 @@ def render_shorts_video(
     ffmpeg_path: str = "ffmpeg",
     fps: int = DEFAULT_FPS,
     work_dir: Path | str | None = None,
+    card_duration_seconds: float | None = None,
 ) -> RenderResult:
     """``script``를 실제 MP4(``output_path``)로 렌더링한다.
 
@@ -252,6 +253,11 @@ def render_shorts_video(
         )
 
     plans = build_screen_plan(script)
+    if card_duration_seconds is not None:
+        if not 3 <= card_duration_seconds <= 12:
+            raise ShortsRenderError("카드 노출 시간은 3~12초여야 합니다.")
+        plans = tuple(replace(plan, duration_seconds=card_duration_seconds) if plan.kind == "card" else plan
+                      for plan in plans)
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
