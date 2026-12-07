@@ -72,7 +72,7 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn("원문 주소는 답변의", page)
         self.assertIn('name="include_shorts"', page)
         self.assertIn('name="blog_url"', page)
-        self.assertIn('data-copy^="blog-"', page)
+        self.assertIn('.preview button.blog-body-copy', page)
 
     def test_local_opaque_origin_requires_unambiguous_loopback_host(self):
         self.assertTrue(app._loopback_request_host("127.0.0.1:8080"))
@@ -147,6 +147,19 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn("원고 직접 수정", page)
         self.assertIn('name="target" value="blog.body"', page)
         self.assertNotIn('name="target" value="shorts.0.body"', page)
+
+    def test_blog_copy_actions_show_separate_title_and_body(self):
+        preview = {
+            "keyword": "후보 이름", "content_model": "perplexity-free-paste",
+            "blog": {"title": "게시할 <제목>", "body": "게시할 본문"}, "shorts": [],
+        }
+        with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true"}):
+            page = str(app._page({}, [preview], queue_snapshot={"items": []}))
+        self.assertIn('data-copy="blog-title-0">제목 복사', page)
+        self.assertIn('id="blog-title-0">게시할 &lt;제목&gt;</span>', page)
+        self.assertIn('data-copy="blog-0">블로그 원고 복사', page)
+        self.assertIn('id="blog-0">게시할 본문</pre>', page)
+        self.assertNotIn("게시할 <제목>", page)
 
     def test_combined_perplexity_answer_accepts_blog_only_and_optional_shorts(self):
         blog, shorts = app._split_pasted_draft("안내\n## 블로그 원고\n기사 본문\n## 60초 쇼츠 대본\n장면 대본")

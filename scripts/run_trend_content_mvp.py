@@ -1921,8 +1921,8 @@ def _page(
         prompt = _free_perplexity_prompt(item, include_shorts=False) if item.get("origin") == "tak-scout" else ""
         check_prompt = _candidate_check_prompt(item) if item.get("origin") == "tak-scout" else ""
         check_html = (
-            f'<button type="button" class="check-candidate" data-copy="check-prompt-{index}">후보 근거 먼저 확인</button>'
-            '<details><summary>후보 검증 요청문 보기</summary>'
+            '<details><summary>후보 근거 확인 (선택)</summary>'
+            f'<button type="button" class="check-candidate" data-copy="check-prompt-{index}">Perplexity에서 확인</button>'
             f'<pre id="check-prompt-{index}">{escape(check_prompt)}</pre>'
             '<p class="meta">Perplexity 웹사이트에서 원문과 날짜를 확인한 뒤 원고를 만드세요. 이 버튼은 API 충전액을 사용하지 않습니다.</p>'
             '</details>'
@@ -1960,6 +1960,7 @@ def _page(
     for preview_index in preview_order:
         preview = previews[preview_index]
         blog = preview.get("blog") or {}
+        blog_title = str(blog.get("title") or preview.get("keyword") or "").strip()
         shorts = preview.get("shorts") or []
         threads = preview.get("threads") or []
         facebook_post = preview.get("facebook") or (threads[0] if threads else {})
@@ -2130,8 +2131,11 @@ def _page(
   <p class="meta stage-two">KNOWLEDGE ID: {escape(str(preview.get('knowledge_id') or ''))} · <a href="/performance?knowledge_id={escape(str(preview.get('knowledge_id') or ''), quote=True)}">이 주제의 플랫폼별 성과 보기</a></p>
   <p class="warning">{escape(str(preview.get('warning', '')))}</p>
   {'' if free_mode else review_details}
-  {'' if free_mode else f'<h3>네이버 블로그 · {escape(str(blog.get("title", "")))}</h3>'}
-  <button type="button" class="secondary copy" data-copy="blog-{len(preview_cards)}">블로그 원고 복사</button>
+  <div class="blog-copy-actions">
+    <button type="button" class="secondary copy" data-copy="blog-title-{len(preview_cards)}">제목 복사</button>
+    <button type="button" class="copy blog-body-copy" data-copy="blog-{len(preview_cards)}">블로그 원고 복사</button>
+  </div>
+  <p class="blog-title-text"><b>제목</b> <span id="blog-title-{len(preview_cards)}">{escape(blog_title)}</span></p>
   <pre id="blog-{len(preview_cards)}">{escape(str(blog.get('body', '')))}</pre>
   {review_details if free_mode else ''}
   {f'<h3>유튜브 쇼츠 · {len(shorts)}편</h3>' if shorts else ''}
@@ -2204,7 +2208,9 @@ button{{border:0;border-radius:9px;padding:11px 15px;background:var(--accent);co
 button.secondary{{background:#475569}}.error{{background:#fee;border:1px solid #d88;padding:12px;border-radius:10px}}
 .warning{{background:#fff4d9;padding:12px;border-radius:9px}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.7 inherit;background:#f7f8fb;padding:14px;border-radius:9px}}
 a{{color:#3157c8}}.draft{{border-top:1px solid var(--line);padding:10px 0}}
-.copy{{margin:6px 0}}.copy.done{{background:#16794b}}.preview button.copy[data-copy^="blog-"]{{display:block;width:100%;margin:12px 0;padding:15px;font-size:17px;background:#16794b}}
+.copy{{margin:6px 0}}.copy.done{{background:#16794b}}.blog-copy-actions{{display:flex;gap:8px;flex-wrap:wrap}}
+.blog-copy-actions button{{flex:1;min-width:130px}}.preview button.blog-body-copy{{background:#16794b}}
+.blog-title-text{{margin:4px 0 8px;overflow-wrap:anywhere}}
 .free-mode .stage-two{{display:none}}
 .free-mode .manual-entry{{display:none}}
 .free-only{{display:none}}.free-mode .free-only{{display:block}}
@@ -2238,7 +2244,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <ol>
 <li><b>주제 고르기</b>에서 후보를 고르고 <b>이 주제로 무료 원고 만들기</b>를 누릅니다.</li>
 <li>열린 Perplexity에 요청문을 붙여넣고, 나온 답변 전체를 복사합니다.</li>
-<li>탁자동에 붙여넣고 <b>저장하고 원고 보기 → 블로그 원고 복사</b>를 누릅니다.</li>
+<li>탁자동에 붙여넣고 <b>저장하고 원고 보기 → 제목 복사 → 블로그 원고 복사</b>를 누릅니다.</li>
 </ol>
 <p class="meta">이미 답변이 있으면 바로 붙여넣으세요. 게시 전에는 원문을 확인하세요.</p>
 </details>
