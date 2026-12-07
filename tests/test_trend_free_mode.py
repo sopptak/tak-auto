@@ -181,6 +181,8 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn("원문과 날짜를 직접 확인하고 요약을 고친 뒤 저장하세요", page)
         self.assertIn('data-copy="daily-news-copy"', page)
         self.assertIn('action="/news-brief/review"', page)
+        self.assertIn('name="summary" minlength="40" maxlength="600" required rows="4" placeholder="원문을 읽고 확인한 사실을 2~3문장으로 직접 요약하세요."></textarea>', page)
+        self.assertIn('name="published" required value=""', page)
         self.assertNotIn("https://publisher.example/manual", [row["url"] for row in rows])
 
     def test_daily_brief_requires_reviewed_direct_sources_and_five_fresh_items(self):

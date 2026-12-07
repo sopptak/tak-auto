@@ -2002,9 +2002,9 @@ def _page(
     for row in daily_rows:
         reviewed = reviewed_by_id.get(row["id"]) or {}
         review_title = escape(str(reviewed.get("title") or row["title"]), quote=True)
-        review_summary = escape(str(reviewed.get("summary") or row["summary"]))
+        review_summary = escape(str(reviewed.get("summary") or ""))
         review_source = escape(str(reviewed.get("source_url") or ""), quote=True)
-        date_value = str(reviewed.get("published") or row["published"])
+        date_value = str(reviewed.get("published") or "")
         review_date = escape(date_value if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value) else "", quote=True)
         daily_cards += (
             f'<li><details><summary>{"확인됨 · " if reviewed else "검토 필요 · "}{escape(row["title"])}</summary>'
@@ -2013,7 +2013,7 @@ def _page(
             '<form method="post" action="/news-brief/review">'
             f'<input type="hidden" name="candidate_id" value="{row["id"]}">'
             f'<label>확인한 기사 제목 <input name="title" maxlength="200" required value="{review_title}"></label>'
-            f'<label>확인한 요약 <textarea name="summary" maxlength="600" required rows="4">{review_summary}</textarea></label>'
+            f'<label>확인한 요약 <textarea name="summary" minlength="40" maxlength="600" required rows="4" placeholder="원문을 읽고 확인한 사실을 2~3문장으로 직접 요약하세요.">{review_summary}</textarea></label>'
             f'<label>기사 원문 주소 <input type="url" name="source_url" required placeholder="https://..." value="{review_source}"></label>'
             f'<label>원문 발행일 <input type="date" name="published" required value="{review_date}"></label>'
             '<label class="meta"><input type="checkbox" name="source_checked" value="yes" required>기사 원문과 날짜를 직접 확인했습니다.</label>'
