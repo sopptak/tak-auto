@@ -646,6 +646,30 @@ def _scout_update_label(value: object) -> str:
     return f"{local.month}월 {local.day}일 {period} {local.hour % 12 or 12}:{local.minute:02d}에 가져옴"
 
 
+def _daily_news_summary_rows(report: dict, limit: int = 10) -> list[dict[str, str]]:
+    """Build a source-labelled briefing from Scout leads without claiming verification."""
+    rows = []
+    seen_urls = set()
+    for item in report.get("trends", []):
+        if not isinstance(item, dict) or item.get("origin") != "tak-scout":
+            continue
+        sources = _safe_http_urls(item.get("source_urls", []))
+        url = sources[0] if sources else ""
+        title = str(item.get("keyword") or "").strip()[:200]
+        summary = " ".join(str(item.get("summary") or "").split())[:500]
+        if not url or url in seen_urls or not title or len(summary) < 12:
+            continue
+        published = str(item.get("published_at") or "")
+        rows.append({
+            "title": title, "summary": summary, "url": url,
+            "published": published[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", published[:10]) else "미확인",
+        })
+        seen_urls.add(url)
+        if len(rows) >= limit:
+            break
+    return rows
+
+
 def _scout_age_warning(item: dict, *, now: datetime | None = None) -> str:
     """Flag Scout items whose publication time cannot establish recent coverage."""
     if item.get("origin") != "tak-scout":
@@ -1847,6 +1871,7 @@ def _page(
     import_values = import_values or {}
     free_mode = _free_mode()
     import_title = escape(str(import_values.get("title", [""])[0]), quote=True)
+    import_candidate_title = escape(str(import_values.get("candidate_title", [""])[0]), quote=True)
     import_source = escape(str(import_values.get("source_url", [""])[0]), quote=True)
     import_blog_url = escape(str(import_values.get("blog_url", [_saved_blog_url(previews)])[0]), quote=True)
     blog_url_field = (
@@ -1901,6 +1926,17 @@ def _page(
     if not report:
         report = {}
     trends = report.get("trends", [])
+    daily_rows = _daily_news_summary_rows(report)
+    daily_copy = "오늘 모은 뉴스 요약 초안 (원문 검증 전)\n\n" + "\n\n".join(
+        f"{index}. {row['title']}\n요약: {row['summary']}\n발행일: {row['published']}\n출처: {row['url']}"
+        for index, row in enumerate(daily_rows, 1)
+    )
+    daily_cards = "".join(
+        f'<li><b>{escape(row["title"])}</b><p>{escape(row["summary"])}</p>'
+        f'<p class="meta">발행일: {escape(row["published"])} · '
+        f'<a href="{escape(row["url"], quote=True)}" target="_blank" rel="noopener">원문 후보 열기</a></p></li>'
+        for row in daily_rows
+    )
     accepted_insights = [
         row for row in load_insights(INSIGHTS_PATH)
         if row.status == STATUS_ACCEPTED and row.result != "INSUFFICIENT_SAMPLE"
@@ -2250,6 +2286,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 </details>
 <section class="toolbar" id="free-import"><h2>블로그 원고 붙여넣기</h2>
 <form method="post" action="/perplexity/import" id="perplexity-draft-form">
+<input type="hidden" name="candidate_title" value="{import_candidate_title}">
 <p id="free-import-status" class="meta" role="status"></p>
 {f'<p id="free-import-error" class="error" role="alert" tabindex="-1">{escape(error)}</p>' if error and import_values else ''}
 <label>Perplexity 답변 전체 <textarea name="combined_body" maxlength="16000" rows="8" placeholder="Perplexity에서 복사한 답변 전체를 여기에 붙여넣으세요.">{import_combined}</textarea></label>
@@ -2274,6 +2311,10 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <button type="button" id="scout-import">파일 불러오기</button><p id="scout-import-status" role="status"></p></details>
 <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" form="perplexity-draft-form" name="include_shorts" value="yes"{import_shorts_checked}>쇼츠 대본도 함께 만들기</label>
 <div class="grid">{''.join(cards) or '<p>아직 후보가 없습니다. 무료 후보 가져오기를 누르세요.</p>'}</div></details>
+<details class="toolbar" id="daily-news"><summary>오늘의 뉴스 요약 초안 ({len(daily_rows)}개)</summary>
+<p class="meta">최근 7일 공개 피드에서 모은 후보입니다. 기사 원문과 날짜를 아직 검증하지 않았으므로 게시하거나 쇼츠 제작에 바로 쓰지 마세요.</p>
+{f'<button type="button" class="secondary copy" data-copy="daily-news-copy">요약 전체 복사</button><ol>{daily_cards}</ol><pre id="daily-news-copy" hidden>{escape(daily_copy)}</pre>' if daily_rows else '<p>무료 후보를 가져오면 최대 10개를 여기에서 볼 수 있습니다.</p>'}
+</details>
 <section class="toolbar manual-entry"><h2>자료 직접 입력 · 무료</h2>
 <p>{"무료 모드: 외부 AI 요청 없이 템플릿 초안을 만듭니다." if _free_mode() else "현재 AI 모드: 조사·생성·자동 수정은 API 이용료가 발생할 수 있습니다."}</p>
 <form method="post" action="/manual">
@@ -2401,7 +2442,8 @@ document.addEventListener("click", async (event) => {{
   }}
   const button = event.target.closest("button.prepare-import");
   if (!button) return;
-  importForm.elements.namedItem("title").value = button.dataset.importTitle;
+  importForm.elements.namedItem("candidate_title").value = button.dataset.importTitle;
+  importForm.elements.namedItem("title").value = "";
   importForm.elements.namedItem("source_url").value = "";
   document.getElementById("free-import-source").open = false;
   const prompt = document.getElementById(button.dataset.copy);
@@ -3081,6 +3123,7 @@ def create_handler():
                     return
                 if self.path == "/perplexity/import":
                     title = form.get("title", [""])[0].strip()
+                    candidate_title = form.get("candidate_title", [""])[0].strip()
                     source_input = form.get("source_url", [""])[0].strip()
                     combined_body = form.get("combined_body", [""])[0].strip()
                     blog_body = form.get("blog_body", [""])[0].strip()
@@ -3090,7 +3133,7 @@ def create_handler():
                         if blog_body or shorts_body:
                             raise ValueError("전체 답변과 개별 원고 중 한 방식만 입력하세요.")
                         blog_body, shorts_body = _split_pasted_draft(combined_body, include_shorts=include_shorts)
-                        title = title or _title_from_pasted_blog(blog_body)
+                    title = title or _title_from_pasted_blog(blog_body) or candidate_title
                     source = _safe_http_url(source_input) if source_input else _official_source_url_from_answer(combined_body or blog_body)
                     if not title or len(title) > 200:
                         raise ValueError("먼저 후보에서 주제를 선택하세요. 제목을 직접 입력해도 됩니다.")

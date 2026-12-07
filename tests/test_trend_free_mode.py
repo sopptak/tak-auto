@@ -68,6 +68,7 @@ class FreeModeTests(unittest.TestCase):
                               "published_at": "2026-11-30T00:00:00+00:00"}]}
         page = str(app._page(report, [], queue_snapshot={"items": []}))
         self.assertIn('data-import-title="기사 &quot;제목&quot;"', page)
+        self.assertIn('name="candidate_title"', page)
         self.assertNotIn('data-import-source=', page)
         self.assertIn("원문 주소는 답변의", page)
         self.assertIn('name="include_shorts"', page)
@@ -160,6 +161,26 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn('data-copy="blog-0">블로그 원고 복사', page)
         self.assertIn('id="blog-0">게시할 본문</pre>', page)
         self.assertNotIn("게시할 <제목>", page)
+
+    def test_daily_news_brief_keeps_sources_and_marks_unverified(self):
+        leads = [{
+            "origin": "tak-scout", "keyword": f"기사 {index}",
+            "summary": "공개 피드에서 수집한 요약 후보입니다.",
+            "source_urls": [f"https://publisher.example/{index}"],
+            "published_at": "2026-12-08T00:00:00Z",
+        } for index in range(12)]
+        leads += [{**leads[0]}, {"origin": "manual", "keyword": "직접 입력", "summary": "직접 입력한 요약입니다.",
+                   "source_urls": ["https://publisher.example/manual"]}]
+        rows = app._daily_news_summary_rows({"trends": leads})
+        self.assertEqual(len(rows), 10)
+        self.assertEqual(rows[0]["url"], "https://publisher.example/0")
+        self.assertEqual(rows[0]["published"], "2026-12-08")
+        with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true"}):
+            page = str(app._page({"trends": leads}, [], queue_snapshot={"items": []}))
+        self.assertIn("오늘의 뉴스 요약 초안 (10개)", page)
+        self.assertIn("원문과 날짜를 아직 검증하지 않았으므로", page)
+        self.assertIn('data-copy="daily-news-copy"', page)
+        self.assertNotIn("https://publisher.example/manual", [row["url"] for row in rows])
 
     def test_combined_perplexity_answer_accepts_blog_only_and_optional_shorts(self):
         blog, shorts = app._split_pasted_draft("안내\n## 블로그 원고\n기사 본문\n## 60초 쇼츠 대본\n장면 대본")
@@ -519,6 +540,7 @@ class FreeModeTests(unittest.TestCase):
                     )
                     blog_only_request = Request(origin + "/perplexity/import", data=urlencode({
                         "combined_body": blog_only_answer, "blog_url": "https://blog.example/my-page",
+                        "candidate_title": "원래 뉴스 후보 제목",
                     }).encode(), headers={"Origin": origin})
                     with urlopen(blog_only_request, timeout=5) as response:
                         copy_page = response.read().decode()
