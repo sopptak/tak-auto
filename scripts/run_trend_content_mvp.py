@@ -1816,6 +1816,10 @@ def _page(
     import_title = escape(str(import_values.get("title", [""])[0]), quote=True)
     import_source = escape(str(import_values.get("source_url", [""])[0]), quote=True)
     import_blog_url = escape(str(import_values.get("blog_url", [_saved_blog_url(previews)])[0]), quote=True)
+    blog_url_field = (
+        f'<label>내 블로그 주소 <input name="blog_url" type="url" value="{import_blog_url}" '
+        'placeholder="https://blog.naver.com/내아이디"></label>'
+    )
     import_shorts_checked = ' checked' if import_values.get("include_shorts", [""])[0] == "yes" else ''
     import_combined = escape(str(import_values.get("combined_body", [""])[0]))
     import_blog = escape(str(import_values.get("blog_body", [""])[0]))
@@ -1895,10 +1899,12 @@ def _page(
   <div class="meta">#{index + 1} · {escape(str(item.get('category', '기타')))} · {escape(str(item.get('published_at', '')))}</div>
   <h3>{escape(str(item.get('keyword', '')))}</h3>
   <p>{escape(str(item.get('summary', '')))}</p>
-  <p><b>왜 지금?</b> {escape(str(item.get('why_now', '')))}</p>
-  <p><b>독자 질문</b> {escape(str(item.get('audience_question', '')))}</p>
-  <p><b>콘텐츠 관점</b> {escape(str(item.get('content_angle', '')))}</p>
-  <p class="hook">쇼츠 후킹: {escape(str(item.get('shorts_hook', '')))}</p>
+  <div class="stage-two">
+    <p><b>왜 지금?</b> {escape(str(item.get('why_now', '')))}</p>
+    <p><b>독자 질문</b> {escape(str(item.get('audience_question', '')))}</p>
+    <p><b>콘텐츠 관점</b> {escape(str(item.get('content_angle', '')))}</p>
+    <p class="hook">쇼츠 후킹: {escape(str(item.get('shorts_hook', '')))}</p>
+  </div>
   <p class="meta">{sources}</p>
   {prompt_html}
   <form method="post" action="/generate" class="stage-two"><input type="hidden" name="index" value="{index}">
@@ -2110,6 +2116,9 @@ def _page(
     </form>
   </details>
 </section>""")
+        if free_mode and len(preview_cards) > 1:
+            title = escape(str(blog.get("title") or preview.get("keyword") or "저장한 원고"))
+            preview_cards[-1] = f'<details class="saved-draft"><summary>{title}</summary>{preview_cards[-1]}</details>'
     legacy_approval_cards = []
     seen_approvals = set()
     for row in [*(approval_archive or []), *((queue_snapshot or {}).get("items", []))]:
@@ -2156,6 +2165,10 @@ a{{color:#3157c8}}.draft{{border-top:1px solid var(--line);padding:10px 0}}
 .free-only{{display:none}}.free-mode .free-only{{display:block}}
 .draft-nav{{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}}
 .free-mode .free-only.draft-nav{{display:flex}}
+.free-mode header{{padding:16px 20px}}
+.free-mode nav.draft-nav{{padding:8px 0;background:none;border:0;margin:10px 0}}
+.saved-draft{{padding:10px 14px;background:white;border:1px solid var(--line);border-radius:10px;margin:8px 0}}
+summary{{cursor:pointer}}
 .prepare-import{{margin:8px 0;background:#16794b}}
 #free-import h2,.preview h2{{margin-top:0}}
 #perplexity-draft-form{{display:grid;gap:12px}}
@@ -2166,41 +2179,40 @@ a{{color:#3157c8}}.draft{{border-top:1px solid var(--line);padding:10px 0}}
 table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}}.queue-form{{display:flex;flex-wrap:wrap;gap:12px;align-items:end}}label{{display:grid;gap:4px}}
 .connection-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px;margin-top:16px}}.connection-card{{border:1px solid var(--line);border-radius:12px;padding:14px;background:#fbfcfe}}.connection-heading{{display:flex;align-items:center;gap:9px;flex-wrap:wrap}}.connection-icon{{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;background:#e7edf8;color:#3157c8;font-weight:800}}.connection-login-icon{{position:relative;text-decoration:none;transition:transform .15s,box-shadow .15s}}.connection-login-icon:hover,.connection-login-icon:focus-visible{{transform:translateY(-1px);box-shadow:0 0 0 3px #dbe7ff;outline:none}}.connection-external-mark{{position:absolute;right:-4px;bottom:-4px;display:grid;place-items:center;width:13px;height:13px;border:1px solid white;border-radius:50%;background:#3157c8;color:white;font:10px/1 system-ui}}.connection-login-note{{font-size:13px;color:var(--muted);margin:8px 0 0}}.connection-state{{margin-left:auto;font-size:12px;font-weight:700}}.connection-account{{font-size:18px;font-weight:700;margin:10px 0 2px}}.connection-expiry{{font-size:13px;font-weight:700;color:#956500;margin:2px 0}}.connection-note{{font-size:13px;margin:8px 0 0}}.connection-missing{{font-size:12px;color:#9c3d39;overflow-wrap:anywhere}}.connection-verification-error{{font-size:12px;color:#b42318}}.connection-card form{{margin:8px 0}}.connection-button{{display:inline-block;padding:9px 13px;background:#3157c8;color:white;text-decoration:none;border-radius:9px;font-weight:700}}.connection-card details{{font-size:12px;overflow-wrap:anywhere}}.connection-card code{{overflow-wrap:anywhere}}.state-configured .connection-state,.state-verified .connection-state{{color:#16794b}}.state-expired .connection-state,.state-missing .connection-state,.state-verification_failed .connection-state{{color:#b42318}}.state-manual .connection-state,.state-attention .connection-state{{color:#956500}}
 @media(max-width:560px){{h1{{font-size:22px}}.grid{{display:block}}}}
-</style></head><body class="{'free-mode' if _free_mode() else ''}"><main>
-<header><h1>TAK AUTO · TREND CONTENT FACTORY</h1>
-<p>탁스카우트 트렌드로 블로그 글과 쇼츠 대본 만들기</p>
+</style></head><body class="{'free-mode' if free_mode else ''}"><main>
+<header><h1>{'탁자동 · 블로그 원고' if free_mode else 'TAK AUTO · TREND CONTENT FACTORY'}</h1>
 <p class="stage-two"><a href="/performance" style="color:#d4def0">📈 전체 콘텐츠 성과 대시보드</a> · <a href="/performance/insights" style="color:#d4def0">성과 인사이트</a></p>
-<div style="color:#d4def0">최근 후보 업데이트: {generated}</div>
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
 <nav class="toolbar draft-nav free-only" aria-label="원고 작업">
-<form method="post" action="/scout/refresh"><button type="submit">무료 후보 가져오기</button></form>
-<a href="#scout-trends">후보 선택</a><a href="#free-import">답변 붙여넣기</a><a href="#saved-drafts">저장한 원고</a>
+<a href="#scout-trends">주제 고르기</a><a href="#free-import">답변 붙여넣기</a><a href="#saved-drafts">저장한 원고</a>
 </nav>
 <section class="toolbar" id="free-import"><h2>블로그 원고 붙여넣기</h2>
 <form method="post" action="/perplexity/import" id="perplexity-draft-form">
 <p id="free-import-status" class="meta" role="status"></p>
 {f'<p id="free-import-error" class="error" role="alert" tabindex="-1">{escape(error)}</p>' if error and import_values else ''}
 <label>Perplexity 답변 전체 <textarea name="combined_body" maxlength="16000" rows="8" placeholder="Perplexity에서 복사한 답변 전체를 여기에 붙여넣으세요.">{import_combined}</textarea></label>
-<details id="free-import-source"{' open' if not import_blog_url or (error and import_values) else ''}><summary>제목·원문·내 블로그 주소</summary>
+{blog_url_field if not import_blog_url else ''}
+<details id="free-import-source"{' open' if error and import_values else ''}><summary>제목·원문 주소 수정</summary>
 <label>원고 제목 <input name="title" maxlength="200" value="{import_title}"></label>
 <label>확인한 공식 원문 URL <input name="source_url" type="url" value="{import_source}"></label>
 <p class="meta">원문 주소는 답변의 ‘확인한 공식 원문 URL’에서 읽습니다.</p>
-<label>내 블로그 주소 <input name="blog_url" type="url" value="{import_blog_url}" placeholder="https://blog.naver.com/내아이디"><span class="meta">처음 한 번 입력하면 다음 원고에 자동으로 채워집니다.</span></label>
+{blog_url_field if import_blog_url else ''}
 </details>
 <button type="submit">저장하고 원고 보기</button>
 <details{" open" if import_blog or import_shorts else ""}><summary>원고를 따로 붙여넣기 (선택)</summary>
 <label>블로그 원고 <textarea name="blog_body" maxlength="8000" rows="8">{import_blog}</textarea></label>
 <label>쇼츠 대본 <textarea name="shorts_body" maxlength="8000" rows="8">{import_shorts}</textarea></label></details>
 </form></section>
-<section class="toolbar" id="scout-trends"><h2>후보 선택</h2>
+<details class="toolbar" id="scout-trends"{' open' if not free_mode else ''}><summary>탁스카우트에서 주제 고르기 ({len(trends)}개)</summary>
+<form method="post" action="/scout/refresh"><button type="submit">무료 후보 가져오기</button></form>
+<p class="meta">최근 후보 업데이트: {generated}</p>
 <details><summary>후보 파일 가져오기 (선택)</summary>
 <form method="post" action="/scout/import"><button type="submit">저장된 후보 불러오기</button></form>
 <label>다른 곳에서 받은 탁스카우트 JSON <input id="scout-pack" type="file" accept=".json,application/json"></label>
 <button type="button" id="scout-import">파일 불러오기</button><p id="scout-import-status" role="status"></p></details>
 <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" form="perplexity-draft-form" name="include_shorts" value="yes"{import_shorts_checked}>쇼츠 대본도 함께 만들기</label>
-<p class="meta">원하는 후보의 <b>이 주제로 무료 원고 만들기</b>를 누르세요.</p></section>
-<h2>탁스카우트 후보 {len(trends)}개</h2><div class="grid">{''.join(cards) or '<p>아직 후보가 없습니다. 위의 무료 후보 가져오기를 누르세요.</p>'}</div>
+<div class="grid">{''.join(cards) or '<p>아직 후보가 없습니다. 무료 후보 가져오기를 누르세요.</p>'}</div></details>
 <section class="toolbar manual-entry"><h2>자료 직접 입력 · 무료</h2>
 <p>{"무료 모드: 외부 AI 요청 없이 템플릿 초안을 만듭니다." if _free_mode() else "현재 AI 모드: 조사·생성·자동 수정은 API 이용료가 발생할 수 있습니다."}</p>
 <form method="post" action="/manual">
@@ -2215,7 +2227,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <div class="stage-two">{connection_dashboard(verification_cache=connection_checks, oauth_connections=oauth_connections, oauth_setup=oauth_setup, oauth_storage_error=oauth_storage_error)}</div>
 <div class="stage-two">{media_upload_html}</div>
 {media_backup_html}
-<h2 id="saved-drafts">저장한 블로그·쇼츠 원고 {len(previews)}개</h2>{''.join(preview_cards) or '<p>트렌드를 선택해 콘텐츠 패키지를 생성하세요.</p>'}
+<h2 id="saved-drafts">저장한 원고 ({len(previews)}개)</h2>{''.join(preview_cards) or '<p>붙여넣고 저장한 원고가 여기에 표시됩니다.</p>'}
 {'<p><a href="/previews/backup">초안 JSON 백업 내려받기</a></p>' if previews else ''}
 <details><summary>다른 기기의 원고 백업 가져오기</summary>
 <p class="meta">현재 원고는 유지합니다. 완전히 같은 원고만 건너뛰고, 내용이 다른 원고는 같은 주제라도 둘 다 보관합니다. 가져오기 전에 현재 초안을 백업해 두세요.</p>
@@ -2225,6 +2237,19 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {legacy_approval_html}
 <div class="stage-two"><p><a href="/queue/diagnostics">게시 대기열 상태 진단</a> · 저장된 승인 정보와 게시 이력을 읽기 전용으로 확인합니다.</p>\n{queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}</div>
 </main><script nonce="{script_nonce}">
+function revealLinkedSection() {{
+  const target = document.getElementById(window.location.hash.slice(1));
+  const details = target?.closest("details");
+  if (details && !details.open) {{
+    details.open = true;
+    target.scrollIntoView();
+  }}
+}}
+window.addEventListener("hashchange", revealLinkedSection);
+revealLinkedSection();
+document.querySelector('.draft-nav a[href="#scout-trends"]').addEventListener("click", () => {{
+  document.getElementById("scout-trends").open = true;
+}});
 document.getElementById("scout-import").addEventListener("click", async () => {{
   const button = document.getElementById("scout-import");
   const status = document.getElementById("scout-import-status");
@@ -2240,6 +2265,7 @@ document.getElementById("scout-import").addEventListener("click", async () => {{
     }});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "탁스카우트 파일을 불러오지 못했습니다.");
+    window.location.hash = "scout-trends";
     window.location.reload();
   }} catch (error) {{
     status.textContent = error.message;
@@ -2304,7 +2330,7 @@ document.addEventListener("click", async (event) => {{
   if (!button) return;
   importForm.elements.namedItem("title").value = button.dataset.importTitle;
   importForm.elements.namedItem("source_url").value = "";
-  document.getElementById("free-import-source").open = !importForm.elements.namedItem("blog_url").value.trim();
+  document.getElementById("free-import-source").open = false;
   const prompt = document.getElementById(button.dataset.copy);
   const copied = copyText(updateFreePrompt(button) || "");
   window.open("https://www.perplexity.ai/", "_blank", "noopener,noreferrer");
@@ -2875,7 +2901,7 @@ def create_handler():
                 except (OSError, ValueError) as error:
                     self._respond(_page(_read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1], str(error)), 400)
                 else:
-                    self._redirect("/")
+                    self._redirect("/#scout-trends")
                 return
             if self.path == "/scout/import":
                 upload = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() == "application/json"
@@ -2902,7 +2928,7 @@ def create_handler():
                     if upload:
                         self._respond('{"ok":true}', content_type="application/json; charset=utf-8")
                     else:
-                        self._redirect("/")
+                        self._redirect("/#scout-trends")
                     return
                 if upload:
                     self._respond(json.dumps({"error": message}, ensure_ascii=False), 400, "application/json; charset=utf-8")
