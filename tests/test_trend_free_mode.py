@@ -479,11 +479,17 @@ class FreeModeTests(unittest.TestCase):
                         "## 블로그 원고\n" + pasted_blog
                         + "\n확인한 공식 원문 URL: https://publisher.example/new-story\n발표 날짜: 2026-11-30"
                     )
-                    post("/perplexity/import", {
-                        "title": "블로그만 우선 작성할 주제", "combined_body": blog_only_answer,
-                        "blog_url": "https://blog.example/my-page",
-                    })
+                    blog_only_request = Request(origin + "/perplexity/import", data=urlencode({
+                        "combined_body": blog_only_answer, "blog_url": "https://blog.example/my-page",
+                    }).encode(), headers={"Origin": origin})
+                    with urlopen(blog_only_request, timeout=5) as response:
+                        copy_page = response.read().decode()
+                        copy_url = response.geturl()
                     blog_only = app._read_json(app.PREVIEW_PATH, [])[0]
+                    draft_anchor = "draft-" + app._draft_fingerprint(blog_only)
+                    self.assertTrue(copy_url.endswith("#" + draft_anchor))
+                    self.assertIn(f'id="{draft_anchor}"', copy_page)
+                    self.assertEqual(blog_only["keyword"], "실제 원문을 대조한 블로그 원고")
                     self.assertEqual(blog_only["source_urls"], ["https://publisher.example/new-story"])
                     self.assertEqual(blog_only["shorts"], [])
                     self.assertIn("내 블로그: https://blog.example/my-page", blog_only["blog"]["body"])
