@@ -632,6 +632,20 @@ def _scout_category_label(value: object) -> str:
     return labels.get(raw.casefold(), raw or "탁스카우트")
 
 
+def _scout_update_label(value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return "아직 가져온 기록이 없습니다."
+    try:
+        updated_at = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if updated_at.tzinfo is None:
+            return "가져온 시각을 확인할 수 없습니다."
+        local = updated_at.astimezone(KST)
+    except (ValueError, OverflowError):
+        return "가져온 시각을 확인할 수 없습니다."
+    period = "오전" if local.hour < 12 else "오후"
+    return f"{local.month}월 {local.day}일 {period} {local.hour % 12 or 12}:{local.minute:02d}에 가져옴"
+
+
 def _scout_age_warning(item: dict, *, now: datetime | None = None) -> str:
     """Flag Scout items whose publication time cannot establish recent coverage."""
     if item.get("origin") != "tak-scout":
@@ -2143,7 +2157,7 @@ def _page(
         '<section class="toolbar free-only"><h2>노1 승인 기록 ' + str(len(legacy_approval_cards))
         + '건</h2>' + ''.join(legacy_approval_cards) + '</section>'
     ) if legacy_approval_cards else ''
-    generated = escape(str(report.get("researched_at", "아직 조사 전")))
+    generated = _scout_update_label(report.get("researched_at"))
     rendered_page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="tak-local-csrf-token" content="{_LOCAL_CSRF_TOKEN}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>TAK AUTO Trend Factory</title>
@@ -2167,6 +2181,8 @@ a{{color:#3157c8}}.draft{{border-top:1px solid var(--line);padding:10px 0}}
 .free-mode .free-only.draft-nav{{display:flex}}
 .free-mode header{{padding:16px 20px}}
 .free-mode nav.draft-nav{{padding:8px 0;background:none;border:0;margin:10px 0}}
+.draft-help ol{{margin:8px 0;padding-inline-start:22px}}
+.draft-help li + li{{margin-top:4px}}
 .saved-draft{{padding:10px 14px;background:white;border:1px solid var(--line);border-radius:10px;margin:8px 0}}
 summary{{cursor:pointer}}
 .prepare-import{{margin:8px 0;background:#16794b}}
@@ -2185,8 +2201,16 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
 <nav class="toolbar draft-nav free-only" aria-label="원고 작업">
-<a href="#scout-trends">주제 고르기</a><a href="#free-import">답변 붙여넣기</a><a href="#saved-drafts">저장한 원고</a>
+<a href="#scout-trends">주제 고르기</a><a href="#free-import">답변 붙여넣기</a><a href="#saved-drafts">저장한 원고</a><a href="#draft-help">사용법</a>
 </nav>
+<details class="toolbar draft-help free-only" id="draft-help"><summary>블로그 원고 사용법</summary>
+<ol>
+<li><b>주제 고르기</b>에서 후보를 고르고 <b>이 주제로 무료 원고 만들기</b>를 누릅니다.</li>
+<li>열린 Perplexity에 요청문을 붙여넣고, 나온 답변 전체를 복사합니다.</li>
+<li>탁자동에 붙여넣고 <b>저장하고 원고 보기 → 블로그 원고 복사</b>를 누릅니다.</li>
+</ol>
+<p class="meta">이미 답변이 있으면 바로 붙여넣으세요. 게시 전에는 원문을 확인하세요.</p>
+</details>
 <section class="toolbar" id="free-import"><h2>블로그 원고 붙여넣기</h2>
 <form method="post" action="/perplexity/import" id="perplexity-draft-form">
 <p id="free-import-status" class="meta" role="status"></p>
@@ -2206,7 +2230,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 </form></section>
 <details class="toolbar" id="scout-trends"{' open' if not free_mode else ''}><summary>탁스카우트에서 주제 고르기 ({len(trends)}개)</summary>
 <form method="post" action="/scout/refresh"><button type="submit">무료 후보 가져오기</button></form>
-<p class="meta">최근 후보 업데이트: {generated}</p>
+<p class="meta">{generated}</p>
 <details><summary>후보 파일 가져오기 (선택)</summary>
 <form method="post" action="/scout/import"><button type="submit">저장된 후보 불러오기</button></form>
 <label>다른 곳에서 받은 탁스카우트 JSON <input id="scout-pack" type="file" accept=".json,application/json"></label>
@@ -2247,8 +2271,8 @@ function revealLinkedSection() {{
 }}
 window.addEventListener("hashchange", revealLinkedSection);
 revealLinkedSection();
-document.querySelector('.draft-nav a[href="#scout-trends"]').addEventListener("click", () => {{
-  document.getElementById("scout-trends").open = true;
+document.querySelectorAll('.draft-nav a[href="#scout-trends"], .draft-nav a[href="#draft-help"]').forEach((link) => {{
+  link.addEventListener("click", () => {{ document.getElementById(link.hash.slice(1)).open = true; }});
 }});
 document.getElementById("scout-import").addEventListener("click", async () => {{
   const button = document.getElementById("scout-import");
