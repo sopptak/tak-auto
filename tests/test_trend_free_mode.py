@@ -177,10 +177,122 @@ class FreeModeTests(unittest.TestCase):
         self.assertEqual(rows[0]["published"], "2026-12-08")
         with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true"}):
             page = str(app._page({"trends": leads}, [], queue_snapshot={"items": []}))
-        self.assertIn("오늘의 뉴스 요약 초안 (10개)", page)
-        self.assertIn("원문과 날짜를 아직 검증하지 않았으므로", page)
+        self.assertIn("뉴스 요약 검토 (0/5개)", page)
+        self.assertIn("원문과 날짜를 직접 확인하고 요약을 고친 뒤 저장하세요", page)
         self.assertIn('data-copy="daily-news-copy"', page)
+        self.assertIn('action="/news-brief/review"', page)
         self.assertNotIn("https://publisher.example/manual", [row["url"] for row in rows])
+
+    def test_daily_brief_requires_reviewed_direct_sources_and_five_fresh_items(self):
+        from datetime import datetime, timedelta
+        today = datetime.now(app.KST).date().isoformat()
+        leads = [{"origin": "tak-scout", "keyword": f"뉴스 기사 제목 {i}",
+                  "summary": "피드에서 가져온 검토 전 요약 문장입니다.",
+                  "source_urls": [f"https://news.google.com/rss/articles/{i}"],
+                  "published_at": today + "T08:00:00+09:00"} for i in range(6)]
+        report = {"trends": leads}
+        candidate_id = app._daily_news_summary_rows(report)[0]["id"]
+        form = {"candidate_id": [candidate_id], "title": ["직접 확인한 뉴스 기사 제목"],
+                "summary": ["기사 원문과 날짜를 대조한 뒤 직접 고쳐 쓴 충분한 길이의 뉴스 요약입니다."],
+                "source_url": ["https://publisher.example/story-0"], "published": [today],
+                "source_checked": ["yes"]}
+        with self.assertRaisesRegex(ValueError, "5~10개"):
+            app._finalize_brief({"daily_brief": {"entries": []}})
+        for invalid in ({**form, "source_checked": [""]},
+                        {**form, "source_url": ["https://news.google.com/story"]},
+                        {**form, "published": [(datetime.now(app.KST).date() - timedelta(days=8)).isoformat()]}):
+            with self.assertRaises(ValueError):
+                app._brief_review_entry(report, invalid)
+        entries = []
+        for i, row in enumerate(app._daily_news_summary_rows(report)[:5]):
+            entry = app._brief_review_entry(report, {**form, "candidate_id": [row["id"]],
+                                                   "source_url": [f"https://publisher.example/story-{i}"]})
+            entries.append(entry)
+        report["daily_brief"] = {"entries": entries}
+        finalized = app._finalize_brief(report)
+        self.assertEqual(len(finalized["entries"]), 5)
+        self.assertEqual(finalized["date"], today)
+        self.assertNotIn("candidate_id", finalized["entries"][0])
+        report["daily_brief"]["finalized"] = finalized
+        page = str(app._page(report, [], queue_snapshot={"items": [], "history": []}))
+        self.assertIn("확정본 복사", page)
+        self.assertIn('href="/news-brief/final.json"', page)
+        self.assertIn("검토한 요약: 5개", page)
+        report["daily_brief"]["entries"][0]["reviewed_at"] = "2026-11-01T00:00:00Z"
+        with self.assertRaisesRegex(ValueError, "오늘 원문"):
+            app._finalize_brief(report)
+
+    def test_daily_brief_http_save_finalize_export_and_refresh(self):
+        import tempfile
+        import threading
+        from datetime import datetime, timezone
+        from http.server import ThreadingHTTPServer
+        from pathlib import Path
+        from urllib.parse import urlencode
+        from urllib.request import Request, urlopen
+        from urllib.error import HTTPError
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {
+            "TAK_AUTO_FREE_MODE": "true", "TAK_AUTO_PUBLISHING_ENABLED": "false",
+            "TAK_WEB_USERNAME": "", "TAK_WEB_PASSWORD": "", "TAK_AUTO_PUBLIC_URL": "",
+            "TAK_AUTO_DATA_BACKEND": "file", "TAK_AUTO_QUEUE_BACKEND": "file",
+        }), patch.object(app.PerplexityResearchProvider, "from_environment") as provider:
+            root = Path(directory)
+            with patch.multiple(app, DATA_DIR=root, TREND_PATH=root / "trends.json",
+                                PREVIEW_PATH=root / "previews.json", QUEUE_PATH=root / "queue.json"):
+                leads = [{"origin": "tak-scout", "keyword": f"테스트 뉴스 기사 {i}",
+                          "summary": "검토 전 공개 피드에서 가져온 충분한 길이의 요약입니다.",
+                          "source_urls": [f"https://news.google.com/rss/articles/{i}"],
+                          "published_at": datetime.now(timezone.utc).isoformat()} for i in range(6)]
+                app._write_json(app.TREND_PATH, {"trends": leads})
+                server = ThreadingHTTPServer(("127.0.0.1", 0), app.create_handler())
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                origin = f"http://127.0.0.1:{server.server_port}"
+                def post(path, data):
+                    request = Request(origin + path, data=urlencode(data).encode(), headers={"Origin": origin})
+                    with urlopen(request, timeout=5) as response:
+                        return response.read().decode()
+                try:
+                    with self.assertRaises(HTTPError) as empty:
+                        post("/news-brief/finalize", {})
+                    self.assertEqual(empty.exception.code, 400)
+                    empty.exception.close()
+                    with self.assertRaises(HTTPError) as missing:
+                        urlopen(origin + "/news-brief/final.json", timeout=5)
+                    self.assertEqual(missing.exception.code, 404)
+                    missing.exception.close()
+                    today = datetime.now(app.KST).date().isoformat()
+                    for i, row in enumerate(app._daily_news_summary_rows({"trends": leads})[:5]):
+                        post("/news-brief/review", {
+                            "candidate_id": row["id"], "title": f"직접 확인한 뉴스 기사 {i}",
+                            "summary": f"기사 {i}의 원문을 확인한 뒤 직접 작성한 40자 이상의 핵심 요약 문장입니다. 사실과 날짜를 다시 대조했습니다.",
+                            "source_url": f"https://publisher.example/story-{i}",
+                            "published": today, "source_checked": "yes",
+                        })
+                    post("/news-brief/finalize", {})
+                    with urlopen(origin + "/news-brief/final.json", timeout=5) as response:
+                        finalized = json.loads(response.read())
+                    self.assertEqual(len(finalized["entries"]), 5)
+                    self.assertEqual(finalized["date"], today)
+                    post("/manual", {"keyword": "별도 직접 입력 주제", "source_url": "https://example.com/manual",
+                                     "facts": "첫 번째 확인한 근거 자료입니다.\n두 번째 확인한 근거 자료입니다.\n세 번째 확인한 근거 자료입니다."})
+                    self.assertEqual(app._read_json(app.TREND_PATH, {})["daily_brief"]["finalized"], finalized)
+                    previous = app._read_json(app.TREND_PATH, {})
+                    refreshed = app._scout_trends(json.dumps({"candidates": [{
+                        "title": "새 후보", "summary": "새로 수집한 공개 피드 요약 문장입니다.",
+                        "source_url": "https://example.com/new", "published_at": datetime.now(timezone.utc).isoformat(),
+                    }]}), previous)
+                    self.assertEqual(refreshed["daily_brief"]["finalized"], finalized)
+                    post("/news-brief/remove", {"candidate_id": app._daily_news_summary_rows({"trends": leads})[0]["id"]})
+                    with self.assertRaises(HTTPError) as removed:
+                        urlopen(origin + "/news-brief/final.json", timeout=5)
+                    self.assertEqual(removed.exception.code, 404)
+                    removed.exception.close()
+                    provider.assert_not_called()
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=2)
 
     def test_combined_perplexity_answer_accepts_blog_only_and_optional_shorts(self):
         blog, shorts = app._split_pasted_draft("안내\n## 블로그 원고\n기사 본문\n## 60초 쇼츠 대본\n장면 대본")

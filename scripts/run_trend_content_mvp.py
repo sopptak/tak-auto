@@ -661,6 +661,7 @@ def _daily_news_summary_rows(report: dict, limit: int = 10) -> list[dict[str, st
             continue
         published = str(item.get("published_at") or "")
         rows.append({
+            "id": hashlib.sha256(url.encode("utf-8")).hexdigest()[:16],
             "title": title, "summary": summary, "url": url,
             "published": published[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", published[:10]) else "미확인",
         })
@@ -668,6 +669,64 @@ def _daily_news_summary_rows(report: dict, limit: int = 10) -> list[dict[str, st
         if len(rows) >= limit:
             break
     return rows
+
+
+def _brief_review_entry(report: dict, form: dict) -> dict[str, str]:
+    """Accept a human-reviewed source and summary for a current Scout candidate."""
+    candidate_id = form.get("candidate_id", [""])[0]
+    candidates = {row["id"]: row for row in _daily_news_summary_rows(report)}
+    if candidate_id not in candidates:
+        raise ValueError("현재 뉴스 후보를 다시 선택하세요.")
+    if form.get("source_checked", [""])[0] != "yes":
+        raise ValueError("기사 원문과 발행일을 확인한 뒤 체크해 주세요.")
+    title = " ".join(form.get("title", [""])[0].split())
+    summary = " ".join(form.get("summary", [""])[0].split())
+    source = _safe_http_url(form.get("source_url", [""])[0])
+    published = form.get("published", [""])[0].strip()
+    if not 8 <= len(title) <= 200 or not 40 <= len(summary) <= 600:
+        raise ValueError("제목은 8~200자, 확인한 요약은 40~600자로 작성하세요.")
+    if not source or not source.startswith("https://") or (urlparse(source).hostname or "").lower().rstrip(".") in {"news.google.com", "news.ycombinator.com"}:
+        raise ValueError("중계 주소 대신 확인한 기사의 HTTPS 원문 주소를 입력하세요.")
+    try:
+        published_day = datetime.strptime(published, "%Y-%m-%d").date()
+    except ValueError:
+        raise ValueError("기사 원문에 표시된 발행일을 입력하세요.") from None
+    today = datetime.now(KST).date()
+    if published_day > today or (today - published_day).days > 7:
+        raise ValueError("최근 7일 안에 발행된 기사만 오늘의 요약에 포함할 수 있습니다.")
+    return {
+        "candidate_id": candidate_id, "title": title, "summary": summary,
+        "source_url": source, "published": published,
+        "reviewed_at": utc_now(),
+    }
+
+
+def _brief_reviewed_entries(report: dict) -> list[dict]:
+    brief = report.get("daily_brief") or {}
+    entries = (brief.get("entries") or []) if isinstance(brief, dict) else []
+    return entries if isinstance(entries, list) else []
+
+
+def _finalize_brief(report: dict) -> dict:
+    entries = _brief_reviewed_entries(report)
+    if not 5 <= len(entries) <= 10:
+        raise ValueError("확인한 뉴스 5~10개를 저장해야 요약을 확정할 수 있습니다.")
+    if len({row.get("source_url") for row in entries}) != len(entries):
+        raise ValueError("같은 원문 기사가 중복되었습니다. 중복 항목을 수정하세요.")
+    today = datetime.now(KST).date()
+    for row in entries:
+        try:
+            age = (today - datetime.strptime(row["published"], "%Y-%m-%d").date()).days
+            review_day = datetime.fromisoformat(row["reviewed_at"].replace("Z", "+00:00")).astimezone(KST).date()
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("저장된 기사 발행일을 다시 확인하세요.") from None
+        if age < 0 or age > 7:
+            raise ValueError("발행 후 7일이 지난 기사가 있습니다. 새 후보를 검토하세요.")
+        if review_day != today:
+            raise ValueError("이전 날짜에 검토한 요약이 있습니다. 오늘 원문을 다시 확인하고 저장하세요.")
+    snapshot = [{key: row[key] for key in ("title", "summary", "source_url", "published")}
+                for row in entries]
+    return {"date": today.isoformat(), "finalized_at": utc_now(), "entries": snapshot}
 
 
 def _scout_age_warning(item: dict, *, now: datetime | None = None) -> str:
@@ -1927,16 +1986,65 @@ def _page(
         report = {}
     trends = report.get("trends", [])
     daily_rows = _daily_news_summary_rows(report)
+    reviewed_entries = _brief_reviewed_entries(report)
+    reviewed_by_id = {row.get("candidate_id"): row for row in reviewed_entries if isinstance(row, dict)}
+    finalized_brief = (report.get("daily_brief") or {}).get("finalized") or {}
+    finalized_today = (isinstance(finalized_brief, dict)
+                       and finalized_brief.get("date") == datetime.now(KST).date().isoformat()
+                       and bool(finalized_brief.get("entries")))
+    brief_heading = (f"오늘의 뉴스 요약 확정 ({len(finalized_brief['entries'])}개)" if finalized_today
+                     else f"뉴스 요약 검토 ({len(reviewed_entries)}/5개)")
     daily_copy = "오늘 모은 뉴스 요약 초안 (원문 검증 전)\n\n" + "\n\n".join(
         f"{index}. {row['title']}\n요약: {row['summary']}\n발행일: {row['published']}\n출처: {row['url']}"
         for index, row in enumerate(daily_rows, 1)
     )
-    daily_cards = "".join(
-        f'<li><b>{escape(row["title"])}</b><p>{escape(row["summary"])}</p>'
-        f'<p class="meta">발행일: {escape(row["published"])} · '
-        f'<a href="{escape(row["url"], quote=True)}" target="_blank" rel="noopener">원문 후보 열기</a></p></li>'
-        for row in daily_rows
+    daily_cards = ""
+    for row in daily_rows:
+        reviewed = reviewed_by_id.get(row["id"]) or {}
+        review_title = escape(str(reviewed.get("title") or row["title"]), quote=True)
+        review_summary = escape(str(reviewed.get("summary") or row["summary"]))
+        review_source = escape(str(reviewed.get("source_url") or ""), quote=True)
+        date_value = str(reviewed.get("published") or row["published"])
+        review_date = escape(date_value if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value) else "", quote=True)
+        daily_cards += (
+            f'<li><details><summary>{"확인됨 · " if reviewed else "검토 필요 · "}{escape(row["title"])}</summary>'
+            f'<p class="meta">피드 문구: {escape(row["summary"])}</p>'
+            f'<p><a href="{escape(row["url"], quote=True)}" target="_blank" rel="noopener">후보 링크 열기</a></p>'
+            '<form method="post" action="/news-brief/review">'
+            f'<input type="hidden" name="candidate_id" value="{row["id"]}">'
+            f'<label>확인한 기사 제목 <input name="title" maxlength="200" required value="{review_title}"></label>'
+            f'<label>확인한 요약 <textarea name="summary" maxlength="600" required rows="4">{review_summary}</textarea></label>'
+            f'<label>기사 원문 주소 <input type="url" name="source_url" required placeholder="https://..." value="{review_source}"></label>'
+            f'<label>원문 발행일 <input type="date" name="published" required value="{review_date}"></label>'
+            '<label class="meta"><input type="checkbox" name="source_checked" value="yes" required>기사 원문과 날짜를 직접 확인했습니다.</label>'
+            '<button type="submit">검토한 요약 저장</button></form></details></li>'
+        )
+    reviewed_cards = "".join(
+        f'<li><b>{escape(str(row.get("title") or ""))}</b> · {escape(str(row.get("published") or ""))}'
+        f'<p>{escape(str(row.get("summary") or ""))}</p>'
+        f'<p><a href="{escape(str(row.get("source_url") or ""), quote=True)}" target="_blank" rel="noopener">확인한 원문</a></p>'
+        '<form method="post" action="/news-brief/remove">'
+        f'<input type="hidden" name="candidate_id" value="{escape(str(row.get("candidate_id") or ""), quote=True)}">'
+        '<button type="submit" class="secondary">요약 제외</button></form></li>'
+        for row in reviewed_entries if isinstance(row, dict)
     )
+    finalized_copy = ""
+    finalized_html = ""
+    if finalized_today:
+        finalized_copy = "오늘의 뉴스 요약 확정본 · " + str(finalized_brief.get("date") or "") + "\n\n" + "\n\n".join(
+            f"{index}. {row['title']}\n{row['summary']}\n발행일: {row['published']}\n원문: {row['source_url']}"
+            for index, row in enumerate(finalized_brief["entries"], 1)
+        )
+        finalized_html = (
+            f'<p><b>{escape(str(finalized_brief.get("date") or ""))} 확정본 · {len(finalized_brief["entries"])}개</b></p>'
+            '<button type="button" class="secondary copy" data-copy="finalized-news-copy">확정본 복사</button>'
+            '<a href="/news-brief/final.json">확정본 JSON 내려받기</a>'
+            '<ol>' + "".join(
+                f'<li>{escape(str(row.get("title") or ""))} · {escape(str(row.get("published") or ""))}</li>'
+                for row in finalized_brief["entries"] if isinstance(row, dict)
+            ) + '</ol>'
+            f'<pre id="finalized-news-copy" hidden>{escape(finalized_copy)}</pre>'
+        )
     accepted_insights = [
         row for row in load_insights(INSIGHTS_PATH)
         if row.status == STATUS_ACCEPTED and row.result != "INSUFFICIENT_SAMPLE"
@@ -2274,7 +2382,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
 <nav class="toolbar draft-nav free-only" aria-label="원고 작업">
-<a href="#scout-trends">주제 고르기</a><a href="#free-import">답변 붙여넣기</a><a href="#saved-drafts">저장한 원고</a><a href="#draft-help">사용법</a>
+<a href="#scout-trends">주제 고르기</a><a href="#free-import">답변 붙여넣기</a><a href="#saved-drafts">저장한 원고</a><a href="#daily-news">뉴스 요약</a><a href="#draft-help">사용법</a>
 </nav>
 <details class="toolbar draft-help free-only" id="draft-help"><summary>블로그 원고 사용법</summary>
 <ol>
@@ -2311,9 +2419,13 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <button type="button" id="scout-import">파일 불러오기</button><p id="scout-import-status" role="status"></p></details>
 <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" form="perplexity-draft-form" name="include_shorts" value="yes"{import_shorts_checked}>쇼츠 대본도 함께 만들기</label>
 <div class="grid">{''.join(cards) or '<p>아직 후보가 없습니다. 무료 후보 가져오기를 누르세요.</p>'}</div></details>
-<details class="toolbar" id="daily-news"><summary>오늘의 뉴스 요약 초안 ({len(daily_rows)}개)</summary>
-<p class="meta">최근 7일 공개 피드에서 모은 후보입니다. 기사 원문과 날짜를 아직 검증하지 않았으므로 게시하거나 쇼츠 제작에 바로 쓰지 마세요.</p>
-{f'<button type="button" class="secondary copy" data-copy="daily-news-copy">요약 전체 복사</button><ol>{daily_cards}</ol><pre id="daily-news-copy" hidden>{escape(daily_copy)}</pre>' if daily_rows else '<p>무료 후보를 가져오면 최대 10개를 여기에서 볼 수 있습니다.</p>'}
+<details class="toolbar" id="daily-news"><summary>{brief_heading}</summary>
+<p class="meta">최근 7일 공개 피드의 후보입니다. 원문과 날짜를 직접 확인하고 요약을 고친 뒤 저장하세요. 확인 전 문구는 게시·쇼츠 제작에 쓰지 마세요.</p>
+{finalized_html}
+<p>검토한 요약: {len(reviewed_entries)}개 / 확정 가능: 5~10개</p>
+{f'<details><summary>저장한 검토 요약 ({len(reviewed_entries)}개)</summary><ol>{reviewed_cards}</ol></details>' if reviewed_entries else ''}
+{f'<form method="post" action="/news-brief/finalize"><button type="submit">검토한 뉴스 요약 확정</button></form>' if 5 <= len(reviewed_entries) <= 10 else ''}
+{f'<button type="button" class="secondary copy" data-copy="daily-news-copy">미검증 후보 복사</button><ol>{daily_cards}</ol><pre id="daily-news-copy" hidden>{escape(daily_copy)}</pre>' if daily_rows else '<p>무료 후보를 가져오면 최대 10개를 여기에서 볼 수 있습니다.</p>'}
 </details>
 <section class="toolbar manual-entry"><h2>자료 직접 입력 · 무료</h2>
 <p>{"무료 모드: 외부 AI 요청 없이 템플릿 초안을 만듭니다." if _free_mode() else "현재 AI 모드: 조사·생성·자동 수정은 API 이용료가 발생할 수 있습니다."}</p>
@@ -2349,7 +2461,7 @@ function revealLinkedSection() {{
 }}
 window.addEventListener("hashchange", revealLinkedSection);
 revealLinkedSection();
-document.querySelectorAll('.draft-nav a[href="#scout-trends"], .draft-nav a[href="#draft-help"]').forEach((link) => {{
+document.querySelectorAll('.draft-nav a[href="#scout-trends"], .draft-nav a[href="#daily-news"], .draft-nav a[href="#draft-help"]').forEach((link) => {{
   link.addEventListener("click", () => {{ document.getElementById(link.hash.slice(1)).open = true; }});
 }});
 document.getElementById("scout-import").addEventListener("click", async () => {{
@@ -2819,6 +2931,18 @@ def create_handler():
                         attachment="tak_auto_content_previews.json",
                     )
                 return
+            if request_path == "/news-brief/final.json":
+                report = _read_json(TREND_PATH, {})
+                finalized = (report.get("daily_brief") or {}).get("finalized")
+                if not isinstance(finalized, dict) or not finalized.get("entries") or finalized.get("date") != datetime.now(KST).date().isoformat():
+                    self._respond("확정된 뉴스 요약이 없습니다.", 404, "text/plain; charset=utf-8")
+                else:
+                    self._respond(
+                        json.dumps(finalized, ensure_ascii=False, indent=2) + "\n",
+                        content_type="application/json; charset=utf-8",
+                        attachment="tak_auto_daily_news_brief.json",
+                    )
+                return
             oauth_prefix = "/connections/oauth/"
             if request_path.startswith(oauth_prefix):
                 self._start_oauth(request_path[len(oauth_prefix):])
@@ -3106,6 +3230,36 @@ def create_handler():
             draft_revision, previews = _load_drafts(draft_store)
             queue = open_publishing_queue(QUEUE_PATH)
             try:
+                if self.path == "/news-brief/review":
+                    entry = _brief_review_entry(report, form)
+                    brief = report.get("daily_brief") or {}
+                    entries = [row for row in _brief_reviewed_entries(report) if row.get("candidate_id") != entry["candidate_id"]]
+                    if any(row.get("source_url") == entry["source_url"] for row in entries):
+                        raise ValueError("이 원문 주소는 이미 다른 요약에서 사용 중입니다.")
+                    entries.append(entry)
+                    if len(entries) > 10:
+                        raise ValueError("검토한 뉴스 요약은 최대 10개입니다.")
+                    report["daily_brief"] = {**brief, "entries": entries}
+                    report["daily_brief"].pop("finalized", None)
+                    _write_json(TREND_PATH, report)
+                    self._redirect("/#daily-news")
+                    return
+                if self.path == "/news-brief/remove":
+                    candidate_id = form.get("candidate_id", [""])[0]
+                    entries = _brief_reviewed_entries(report)
+                    remaining = [row for row in entries if row.get("candidate_id") != candidate_id]
+                    if len(remaining) == len(entries):
+                        raise ValueError("삭제할 요약을 찾지 못했습니다.")
+                    report["daily_brief"] = {"entries": remaining}
+                    _write_json(TREND_PATH, report)
+                    self._redirect("/#daily-news")
+                    return
+                if self.path == "/news-brief/finalize":
+                    finalized = _finalize_brief(report)
+                    report["daily_brief"] = {**(report.get("daily_brief") or {}), "finalized": finalized}
+                    _write_json(TREND_PATH, report)
+                    self._redirect("/#daily-news")
+                    return
                 if self.path == "/connections/disconnect":
                     platform = form.get("platform", [""])[0]
                     _oauth_vault().disconnect(platform)
@@ -3117,6 +3271,7 @@ def create_handler():
                         "researched_at": utc_now(), "model": "manual-input",
                         "citations": item["source_urls"],
                         "trends": [item] + (report.get("trends") or [])[:19],
+                        "daily_brief": report.get("daily_brief") or {},
                     }
                     _write_json(TREND_PATH, report)
                     self._respond(_page(report, previews, queue_snapshot=queue.snapshot()))
@@ -3178,7 +3333,7 @@ def create_handler():
                 if self.path == "/discover":
                     provider = _paid_research_provider()
                     discovered = discover_trends(provider)
-                    report = discovered.to_dict()
+                    report = {**discovered.to_dict(), "daily_brief": report.get("daily_brief") or {}}
                     _write_json(TREND_PATH, report)
                     self._respond(_page(report, previews, queue_snapshot=queue.snapshot()))
                     return
