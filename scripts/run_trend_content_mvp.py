@@ -809,6 +809,25 @@ def _free_perplexity_prompt(item: dict, include_shorts: bool = False, blog_url: 
     return prompt
 
 
+def _candidate_check_prompt(item: dict) -> str:
+    """Ask for a source check before spending time drafting a scout lead."""
+    sources = _safe_http_urls(item.get("source_urls", []))
+    source = next((url for url in sources if url.startswith("https://")), "")
+    title = str(item.get("keyword", "")).strip()[:200]
+    if not source or not title:
+        return ""
+    return (
+        "이 뉴스 후보가 한국어 블로그 주제로 적합한지 먼저 검증해 주세요. 원고는 쓰지 마세요.\n"
+        f"후보 제목: {title}\n후보 링크: {source}\n\n"
+        "공식 언론사 또는 발표 기관의 원문을 찾아 발행 날짜, 확인된 핵심 사실 3개, "
+        "한국 독자가 궁금해할 점 2개를 짧게 정리해 주세요. "
+        "원문을 찾지 못했거나 사실이 불확실하면 그 이유를 명확히 적고 추천하지 마세요. "
+        "후보 링크가 Google News 같은 중계 주소라면 실제 원문 주소를 따로 제시해 주세요.\n"
+        "마지막 줄에 '블로그 주제 적합도: 높음/보통/낮음'과 판단 이유를 적어 주세요. "
+        "검색량이나 인기도를 측정한 것처럼 표현하지 마세요."
+    )
+
+
 def _manual_trend(form: dict) -> dict:
     keyword = str(form.get("keyword", [""])[0]).strip()
     source = str(form.get("source_url", [""])[0]).strip()
@@ -1900,6 +1919,14 @@ def _page(
             for i, url in enumerate(_safe_http_urls(item.get("source_urls", [])), 1)
         )
         prompt = _free_perplexity_prompt(item, include_shorts=False) if item.get("origin") == "tak-scout" else ""
+        check_prompt = _candidate_check_prompt(item) if item.get("origin") == "tak-scout" else ""
+        check_html = (
+            f'<button type="button" class="check-candidate" data-copy="check-prompt-{index}">후보 근거 먼저 확인</button>'
+            '<details><summary>후보 검증 요청문 보기</summary>'
+            f'<pre id="check-prompt-{index}">{escape(check_prompt)}</pre>'
+            '<p class="meta">Perplexity 웹사이트에서 원문과 날짜를 확인한 뒤 원고를 만드세요. 이 버튼은 API 충전액을 사용하지 않습니다.</p>'
+            '</details>'
+        ) if check_prompt else ""
         prompt_html = (
             f'<button type="button" class="prepare-import" data-copy="prompt-{index}" data-import-title="{escape(str(item.get("keyword", ""))[:200], quote=True)}">이 주제로 무료 원고 만들기</button>'
             '<details><summary>요청문 보기 · 직접 복사</summary>'
@@ -1920,6 +1947,7 @@ def _page(
     <p class="hook">쇼츠 후킹: {escape(str(item.get('shorts_hook', '')))}</p>
   </div>
   <p class="meta">{sources}</p>
+  {check_html}
   {prompt_html}
   <form method="post" action="/generate" class="stage-two"><input type="hidden" name="index" value="{index}">
     {scout_age_html}
@@ -2350,6 +2378,18 @@ async function copyText(text) {{
   }}
 }}
 document.addEventListener("click", async (event) => {{
+  const checkButton = event.target.closest("button.check-candidate");
+  if (checkButton) {{
+    const checkPrompt = document.getElementById(checkButton.dataset.copy);
+    if (!checkPrompt) return;
+    const copied = copyText(checkPrompt.textContent);
+    window.open("https://www.perplexity.ai/", "_blank", "noopener,noreferrer");
+    if (!await copied) {{
+      checkPrompt.closest("details").open = true;
+      checkPrompt.scrollIntoView();
+    }}
+    return;
+  }}
   const button = event.target.closest("button.prepare-import");
   if (!button) return;
   importForm.elements.namedItem("title").value = button.dataset.importTitle;

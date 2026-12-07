@@ -123,6 +123,19 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn("해시태그", optional_shorts)
         self.assertEqual(app._free_perplexity_prompt({**item, "source_urls": ["javascript:alert(1)"]}), "")
 
+    def test_candidate_check_is_optional_and_does_not_call_api(self):
+        item = {"origin": "tak-scout", "keyword": "검증할 기사", "source_urls": ["https://news.google.com/rss/articles/lead"]}
+        prompt = app._candidate_check_prompt(item)
+        self.assertIn("원고는 쓰지 마세요", prompt)
+        self.assertIn("실제 원문 주소", prompt)
+        self.assertEqual(app._candidate_check_prompt({**item, "source_urls": ["javascript:alert(1)"]}), "")
+        with patch.object(app.PerplexityResearchProvider, "from_environment") as provider:
+            page = str(app._page({"trends": [item]}, [], queue_snapshot={"items": []}))
+        provider.assert_not_called()
+        self.assertIn('class="check-candidate"', page)
+        self.assertIn("이 버튼은 API 충전액을 사용하지 않습니다", page)
+        self.assertNotIn("javascript:alert(1)", page)
+
     def test_combined_perplexity_answer_accepts_blog_only_and_optional_shorts(self):
         blog, shorts = app._split_pasted_draft("안내\n## 블로그 원고\n기사 본문\n## 60초 쇼츠 대본\n장면 대본")
         self.assertEqual((blog, shorts), ("기사 본문", "장면 대본"))
