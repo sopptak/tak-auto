@@ -136,6 +136,18 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn("이 버튼은 API 충전액을 사용하지 않습니다", page)
         self.assertNotIn("javascript:alert(1)", page)
 
+    def test_blog_only_draft_has_direct_edit_form(self):
+        preview = {
+            "keyword": "블로그 전용 기사", "content_model": "perplexity-free-paste",
+            "blog": {"title": "블로그 전용 기사", "body": "검토 후 수정할 블로그 본문입니다."},
+            "shorts": [], "source_urls": ["https://publisher.example/story"],
+        }
+        with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true"}):
+            page = str(app._page({}, [preview], queue_snapshot={"items": []}))
+        self.assertIn("원고 직접 수정", page)
+        self.assertIn('name="target" value="blog.body"', page)
+        self.assertNotIn('name="target" value="shorts.0.body"', page)
+
     def test_combined_perplexity_answer_accepts_blog_only_and_optional_shorts(self):
         blog, shorts = app._split_pasted_draft("안내\n## 블로그 원고\n기사 본문\n## 60초 쇼츠 대본\n장면 대본")
         self.assertEqual((blog, shorts), ("기사 본문", "장면 대본"))

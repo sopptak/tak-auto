@@ -2098,9 +2098,12 @@ def _page(
             + '</ul><p class="meta">' + escape(str(quality_report.get("scope_note", ""))) + '</p></div>'
         )
         scout_edit_html = ""
-        if preview.get("content_model") in {"tak-scout-template", "perplexity-free-paste"} and shorts:
+        if preview.get("content_model") in {"tak-scout-template", "perplexity-free-paste"}:
             edit_forms = []
-            for target, label in (("blog.body", "블로그 원고"), ("shorts.0.body", "쇼츠 대본")):
+            targets = [("blog.body", "블로그 원고")]
+            if shorts:
+                targets.append(("shorts.0.body", "쇼츠 대본"))
+            for target, label in targets:
                 current = _read_editorial_target(preview, target)
                 current_hash = hashlib.sha256(current.encode("utf-8")).hexdigest()
                 edit_forms.append(
