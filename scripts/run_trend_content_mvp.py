@@ -1930,14 +1930,23 @@ def _page(
         approval_archive = _read_json(APPROVAL_ARCHIVE_PATH, [])
     import_values = import_values or {}
     free_mode = _free_mode()
-    import_title = escape(str(import_values.get("title", [""])[0]), quote=True)
     import_candidate_title = escape(str(import_values.get("candidate_title", [""])[0]), quote=True)
-    import_source = escape(str(import_values.get("source_url", [""])[0]), quote=True)
     import_blog_url = escape(str(import_values.get("blog_url", [_saved_blog_url(previews)])[0]), quote=True)
     blog_url_field = (
         f'<label>내 블로그 주소 <input name="blog_url" type="url" value="{import_blog_url}" '
         'placeholder="https://blog.naver.com/내아이디"></label>'
     )
+    import_settings = ''
+    if not free_mode:
+        title = escape(str(import_values.get("title", [""])[0]), quote=True)
+        source = escape(str(import_values.get("source_url", [""])[0]), quote=True)
+        open_settings = ' open' if error and import_values else ''
+        import_settings = (
+            f'<details id="free-import-source"{open_settings}><summary>제목·원문 주소 수정</summary>'
+            f'<label>원고 제목 <input name="title" maxlength="200" value="{title}"></label>'
+            f'<label>확인한 공식 원문 URL <input name="source_url" type="url" value="{source}"></label>'
+            '</details>'
+        )
     import_shorts_checked = ' checked' if import_values.get("include_shorts", [""])[0] == "yes" else ''
     import_combined = escape(str(import_values.get("combined_body", [""])[0]))
     import_blog = escape(str(import_values.get("blog_body", [""])[0]))
@@ -2456,12 +2465,8 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <textarea id="blog-paste" name="combined_body" maxlength="16000" rows="6" placeholder="복사한 답변을 여기에 붙여넣으세요.">{import_combined}</textarea>
 {blog_url_field if not import_blog_url else ''}
 <button type="submit">원고 저장</button>
-<details id="free-import-source"{' open' if error and import_values else ''}><summary>제목·원문 주소 수정</summary>
-<label>원고 제목 <input name="title" maxlength="200" value="{import_title}"></label>
-<label>확인한 공식 원문 URL <input name="source_url" type="url" value="{import_source}"></label>
-<p class="meta">원문 주소는 답변의 ‘확인한 공식 원문 URL’에서 읽습니다.</p>
-{blog_url_field if import_blog_url else ''}
-</details>
+{import_settings}
+{f'<details><summary>내 블로그 주소 변경</summary>{blog_url_field}</details>' if import_blog_url else ''}
 <details{" open" if import_blog or import_shorts else ""}><summary>원고를 따로 붙여넣기 (선택)</summary>
 <label>블로그 원고 <textarea name="blog_body" maxlength="8000" rows="8">{import_blog}</textarea></label>
 <label>쇼츠 대본 <textarea name="shorts_body" maxlength="8000" rows="8">{import_shorts}</textarea></label></details>
@@ -2679,9 +2684,12 @@ document.addEventListener("click", async (event) => {{
   const button = event.target.closest("button.prepare-import");
   if (!button) return;
   importForm.elements.namedItem("candidate_title").value = button.dataset.importTitle;
-  importForm.elements.namedItem("title").value = "";
-  importForm.elements.namedItem("source_url").value = "";
-  document.getElementById("free-import-source").open = false;
+  const sourceSettings = document.getElementById("free-import-source");
+  if (sourceSettings) {{
+    importForm.elements.namedItem("title").value = "";
+    importForm.elements.namedItem("source_url").value = "";
+    sourceSettings.open = false;
+  }}
   const prompt = document.getElementById(button.dataset.copy);
   const copied = copyText(updateFreePrompt(button) || "");
   window.open("https://www.perplexity.ai/", "_blank", "noopener,noreferrer");
@@ -3439,9 +3447,9 @@ def create_handler():
                     title = title or _title_from_pasted_blog(blog_body) or candidate_title
                     source = _safe_http_url(source_input) if source_input else _official_source_url_from_answer(combined_body or blog_body)
                     if not title or len(title) > 200:
-                        raise ValueError("먼저 후보에서 주제를 선택하세요. 제목을 직접 입력해도 됩니다.")
+                        raise ValueError("답변에서 원고 제목을 읽지 못했습니다. Perplexity 답변에 제목을 포함하거나 1단계에서 소재를 선택하세요.")
                     if not source or not source.startswith("https://") or (urlparse(source).hostname or "").lower().rstrip(".") in {"news.google.com", "news.ycombinator.com"}:
-                        raise ValueError("답변에 '확인한 공식 원문 URL: https://...' 줄을 포함하거나 원문 주소를 직접 입력하세요.")
+                        raise ValueError("답변에서 원문 주소를 읽지 못했습니다. Perplexity에 '확인한 공식 원문 URL'을 포함해 달라고 한 뒤 답변 전체를 붙여넣으세요.")
                     blog_url_input = form.get("blog_url", [""])[0].strip()
                     if not blog_url_input:
                         blog_url_input = _saved_blog_url(previews)

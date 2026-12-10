@@ -70,7 +70,7 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn('data-import-title="기사 &quot;제목&quot;"', page)
         self.assertIn('name="candidate_title"', page)
         self.assertNotIn('data-import-source=', page)
-        self.assertIn("원문 주소는 답변의", page)
+        self.assertIn("확인한 공식 원문 URL:", page)
         self.assertIn('name="include_shorts"', page)
         self.assertIn('name="blog_url"', page)
         self.assertIn('.preview button.blog-body-copy', page)
@@ -525,7 +525,10 @@ class FreeModeTests(unittest.TestCase):
                     self.assertIn("원고를 따로 붙여넣기 (선택)", html)
                     self.assertIn("입력한 내용은 그대로 유지했습니다", html)
                     self.assertNotIn('data-import-source=', html)
-                    self.assertIn('importForm.elements.namedItem("source_url").value = ""', html)
+                    paste_form = html.split('id="perplexity-draft-form">', 1)[1].split('</form>', 1)[0]
+                    self.assertNotIn('name="title"', paste_form)
+                    self.assertNotIn('name="source_url"', paste_form)
+                    self.assertIn('name="combined_body"', paste_form)
                     self.assertIn("공식 원문을 확인할 수 없으면", html)
                     self.assertNotIn("잘못된 주소", html)
                     upload = Request(origin + "/scout/import", data=json.dumps(scout_pack).encode(), headers={
@@ -646,7 +649,7 @@ class FreeModeTests(unittest.TestCase):
                     self.assertEqual(malformed_answer.exception.code, 400)
                     retry_page = malformed_answer.exception.read().decode("utf-8")
                     malformed_answer.exception.close()
-                    self.assertIn('value="원고 &lt;script&gt;alert(1)&lt;/script&gt;"', retry_page)
+                    self.assertNotIn('value="원고 &lt;script&gt;alert(1)&lt;/script&gt;"', retry_page)
                     self.assertIn("초안 &lt;script&gt;alert(2)&lt;/script&gt;", retry_page)
                     self.assertNotIn("초안 <script>", retry_page)
                     post("/scout/edit", {"preview_index": "0", "target": "blog.body",
