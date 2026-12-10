@@ -70,7 +70,7 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn('data-import-title="기사 &quot;제목&quot;"', page)
         self.assertIn('name="candidate_title"', page)
         self.assertNotIn('data-import-source=', page)
-        self.assertIn("확인한 공식 원문 URL:", page)
+        self.assertIn("원문 URL은 원고에 넣지 마세요", page)
         self.assertIn('name="include_shorts"', page)
         self.assertIn('name="blog_url"', page)
         self.assertIn('.preview button.blog-body-copy', page)
@@ -117,6 +117,7 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn("https://example.com/news", prompt)
         self.assertIn("공식 원문을 확인할 수 없으면", prompt)
         self.assertIn("## 블로그 원고", prompt)
+        self.assertIn("원문 URL은 원고에 넣지 마세요", prompt)
         self.assertNotIn("## 60초 쇼츠 대본", prompt)
         optional_shorts = app._free_perplexity_prompt(item, include_shorts=True, blog_url="https://blog.example/me")
         self.assertIn("## 60초 쇼츠 대본", optional_shorts)
@@ -623,12 +624,23 @@ class FreeModeTests(unittest.TestCase):
                                                 headers=cloud_headers)
                         with urlopen(cloud_request, timeout=5) as cloud_response:
                             self.assertEqual(cloud_response.status, 200)
+                            self.assertEqual(cloud_response.headers["Referrer-Policy"], "same-origin")
+                        missing_origin_headers = {key: value for key, value in cloud_headers.items() if key != "Origin"}
+                        missing_origin_request = Request(
+                            origin + "/perplexity/import", data=urlencode(opaque_form).encode(),
+                            headers=missing_origin_headers,
+                        )
+                        with urlopen(missing_origin_request, timeout=5) as missing_origin_response:
+                            self.assertEqual(missing_origin_response.status, 200)
                         bad_cloud_form = {**opaque_form, "_tak_csrf": "wrong-token"}
                         bad_cloud_request = Request(origin + "/perplexity/import", data=urlencode(bad_cloud_form).encode(),
                                                     headers=cloud_headers)
                         with self.assertRaises(HTTPError) as bad_cloud:
                             urlopen(bad_cloud_request, timeout=5)
                         self.assertEqual(bad_cloud.exception.code, 403)
+                        recovery_page = bad_cloud.exception.read().decode()
+                        self.assertIn("원고 저장을 한 번 더", recovery_page)
+                        self.assertIn(pasted_blog.strip(), recovery_page)
                         bad_cloud.exception.close()
                         evil_origin_request = Request(
                             origin + "/perplexity/import", data=urlencode(opaque_form).encode(),
@@ -647,11 +659,9 @@ class FreeModeTests(unittest.TestCase):
                                 urlopen(denied_request, timeout=5)
                             self.assertEqual(denied.exception.code, 403)
                             denied.exception.close()
-                    with self.assertRaises(HTTPError) as unsafe_source:
-                        post("/perplexity/import", {"title": "잘못된 출처", "source_url": "http://example.com",
-                                                    "blog_body": pasted_blog, "shorts_body": pasted_shorts})
-                    self.assertEqual(unsafe_source.exception.code, 400)
-                    unsafe_source.exception.close()
+                    post("/perplexity/import", {"title": "잘못된 출처", "source_url": "http://example.com",
+                                                "blog_body": pasted_blog, "shorts_body": pasted_shorts})
+                    self.assertEqual(app._read_json(app.PREVIEW_PATH, [])[0]["source_urls"], [])
                     combined = "사실 확인 안내\n## 블로그 원고\n" + pasted_blog + "\n## 60초 쇼츠 대본\n" + pasted_shorts
                     post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official", "include_shorts": "yes",
                                                 "combined_body": combined})
@@ -706,6 +716,7 @@ class FreeModeTests(unittest.TestCase):
                     self.assertIn(f'id="{draft_anchor}"', copy_page)
                     self.assertEqual(blog_only["keyword"], "실제 원문을 대조한 블로그 원고")
                     self.assertEqual(blog_only["source_urls"], ["https://publisher.example/new-story"])
+                    self.assertNotIn("https://publisher.example/new-story", blog_only["blog"]["body"])
                     self.assertEqual(blog_only["shorts"], [])
                     self.assertIn("내 블로그: https://blog.example/my-page", blog_only["blog"]["body"])
                     self.assertIn("해시태그:", blog_only["blog"]["body"])
@@ -713,13 +724,14 @@ class FreeModeTests(unittest.TestCase):
                     for answer in (
                         source_free,
                         source_free + "\n다른 시각에서 내용을 정리합니다.\n확인한 공식 원문 URL:\n"
-                        "[https://example.com/other](https://example.com/other)",
+                        "[https://example.com/other]\n(https://example.com/other)",
                         source_free,
                     ):
                         post("/perplexity/import", {"combined_body": answer})
                     without_sources = [row for row in app._read_json(app.PREVIEW_PATH, []) if not row.get("source_urls")]
-                    self.assertEqual(len(without_sources), 2)
-                    self.assertEqual(len({row["knowledge_id"] for row in without_sources}), 2)
+                    self.assertEqual(len(without_sources), 3)
+                    self.assertEqual(len({row["knowledge_id"] for row in without_sources}), 3)
+                    self.assertTrue(all("https://example.com/other" not in row["blog"]["body"] for row in without_sources))
                     self.assertTrue(all(row["status"] == "preview_only_not_approved" for row in without_sources))
                     (root / "tak_auto_preferences.json").unlink()
                     saved_settings_page = app._page({}, app._read_json(app.PREVIEW_PATH, []), queue_snapshot={"items": []})

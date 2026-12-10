@@ -874,10 +874,31 @@ def _title_from_pasted_blog(body: str) -> str:
     return match.group(1).strip().strip("*").strip() if match else ""
 
 
+_OFFICIAL_SOURCE_LABEL = r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:확인한[ \t]*)?공식[ \t]*원문[ \t]*URL[ \t]*(?:\*\*)?[:：]"
+_SOURCE_LINK_LINE = re.compile(
+    r"https?://[^\s<>()\[\]]+|<https?://[^\s<>]+>|\[https?://[^\s\]]+\]"
+    r"|(?:\[[^\]]+\])?\(https?://[^\s)]+\)", re.IGNORECASE,
+)
+
+
+def _without_pasted_source(body: str) -> str:
+    lines = []
+    after_label = False
+    for line in body.splitlines():
+        if re.match(_OFFICIAL_SOURCE_LABEL, line, re.IGNORECASE):
+            after_label = True
+            continue
+        if after_label and (not line.strip() or _SOURCE_LINK_LINE.fullmatch(line.strip())):
+            continue
+        after_label = False
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
 def _official_source_url_from_answer(text: str) -> str | None:
     """Extract one explicitly labelled HTTPS publisher URL from a pasted answer."""
     lines = re.findall(
-        r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:확인한[ \t]*)?공식[ \t]*원문[ \t]*URL[ \t]*(?:\*\*)?[:：][ \t]*(.+?)[ \t]*$",
+        _OFFICIAL_SOURCE_LABEL + r"[ \t]*(.+?)[ \t]*$",
         text, re.MULTILINE | re.IGNORECASE,
     )
     if len(lines) != 1:
@@ -909,8 +930,7 @@ def _free_perplexity_prompt(item: dict, include_shorts: bool = False, blog_url: 
         "확인되지 않은 내용은 쓰지 마세요. 계획을 완료된 사실처럼 표현하지 마세요. "
         "공식 원문을 확인할 수 없으면 원고 대신 그 이유를 알려 주세요.\n\n"
         "출력 형식은 아래 제목을 그대로 사용해 주세요. 제목 앞뒤에 굵게 표시(**)해도 됩니다.\n"
-        "## 블로그 원고\n제목과 소제목 3개, 본문 700자 이상. 마지막 부분에 아래 두 줄을 적어 주세요.\n"
-        "확인한 공식 원문 URL: https://공식-언론사-주소\n발표 날짜: YYYY-MM-DD\n"
+        "## 블로그 원고\n제목과 소제목 3개, 본문 700자 이상. 원문 URL은 원고에 넣지 마세요.\n"
         f"블로그 링크: {blog_url or '[내 블로그 주소]'}\n"
         "해시태그: 주제와 관련한 해시태그 5개 이상\n"
         "쇼츠 섹션은 요청받은 경우에만 작성하세요. 추측과 출처 없는 통계는 제외해 주세요."
@@ -2858,7 +2878,7 @@ def create_handler():
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Referrer-Policy", "same-origin" if content_type.lower().startswith("text/html") else "no-referrer")
             self.send_header("Content-Security-Policy", security_policy)
             self.send_header("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
             if attachment:
@@ -3219,20 +3239,25 @@ def create_handler():
             forwarded_proto = self.headers.get("X-Forwarded-Proto", "http")
             public_url = os.getenv("TAK_AUTO_PUBLIC_URL", "")
             if not _same_origin(origin, host, forwarded_proto, public_url):
-                if not self._valid_opaque_origin_with_csrf(origin):
-                    self._respond(_page(_read_json(TREND_PATH, {}), [], "허용되지 않은 출처의 요청입니다."), 403)
-                    return False
-            return True
-
-        def _valid_opaque_origin_with_csrf(self, origin: str) -> bool:
-            """Allow an opaque browser origin only when it carries this page's CSRF token."""
-            if origin != "null":
+                import_request = self.path == "/perplexity/import"
+                if origin == "null" or (not origin and import_request):
+                    if self._valid_page_csrf_token():
+                        return True
+                    if import_request:
+                        form = parse_qs(getattr(self, "_prefetched_form_body", ""), keep_blank_values=True)
+                        self._respond(_page(
+                            _read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1],
+                            "저장 화면을 다시 준비했습니다. 아래에서 원고 저장을 한 번 더 눌러 주세요.",
+                            import_values=form,
+                        ), 403)
+                        return False
+                self._respond(_page(_read_json(TREND_PATH, {}), [], "탁자동 화면에서 다시 시도해 주세요."), 403)
                 return False
-            return self._valid_page_csrf_token()
+            return True
 
         def _valid_page_csrf_token(self) -> bool:
             header_token = self.headers.get("X-TAK-CSRF", "")
-            if header_token and hmac.compare_digest(header_token, _LOCAL_CSRF_TOKEN):
+            if header_token and hmac.compare_digest(header_token.encode(), _LOCAL_CSRF_TOKEN.encode()):
                 return True
             if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
                 return False
@@ -3245,7 +3270,7 @@ def create_handler():
                 return False
             self._prefetched_form_body = body
             token = parse_qs(body).get("_tak_csrf", [""])[0]
-            return bool(token) and hmac.compare_digest(token, _LOCAL_CSRF_TOKEN)
+            return bool(token) and hmac.compare_digest(token.encode(), _LOCAL_CSRF_TOKEN.encode())
         def _restore_preview_backup(self):
             def respond(payload, status):
                 self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
@@ -3522,11 +3547,15 @@ def create_handler():
                     source = _safe_http_url(source_input) if source_input else _official_source_url_from_answer(combined_body or blog_body)
                     if not title or len(title) > 200:
                         raise ValueError("답변에서 원고 제목을 읽지 못했습니다. Perplexity 답변에 제목을 포함하거나 1단계에서 소재를 선택하세요.")
-                    if (source_input or source or not _free_mode()) and (
+                    if (
                         not source or not source.startswith("https://")
                         or (urlparse(source).hostname or "").lower().rstrip(".") in {"news.google.com", "news.ycombinator.com"}
                     ):
-                        raise ValueError("답변에서 원문 주소를 읽지 못했습니다. Perplexity에 '확인한 공식 원문 URL'을 포함해 달라고 한 뒤 답변 전체를 붙여넣으세요.")
+                        if not _free_mode():
+                            raise ValueError("답변에서 원문 주소를 읽지 못했습니다. Perplexity에 '확인한 공식 원문 URL'을 포함해 달라고 한 뒤 답변 전체를 붙여넣으세요.")
+                        source = None
+                    if _free_mode():
+                        blog_body = _without_pasted_source(blog_body)
                     blog_url_input = form.get("blog_url", [""])[0].strip()
                     if not blog_url_input:
                         blog_url_input = _saved_blog_url(previews)
