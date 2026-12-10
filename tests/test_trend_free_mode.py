@@ -495,6 +495,20 @@ class FreeModeTests(unittest.TestCase):
                     fresh = ScoutCandidate("scout-fresh", "오늘 수집한 주제", "오늘 확인할 수 있는 원본 요약입니다.", "https://example.com/fresh", datetime.now(timezone.utc).isoformat(), "검증 피드", "general")
                     with patch.object(app, "collect_all", return_value=([fresh], [])):
                         post("/scout/refresh", {})
+                        with patch.dict("os.environ", {"TAK_SCOUT_PERPLEXITY_API_KEY": "test-only"}), \
+                                patch("tak_scout.perplexity_material_search.search_once", return_value=[{
+                                    "title": "유료 검색 결과 제목", "snippet": "유료 검색 결과에 나온 짧은 기사 요약입니다.",
+                                    "url": "https://publisher.example/paid", "date": datetime.now(app.KST).date().isoformat(),
+                                }]) as search:
+                            paid_page = post("/scout/perplexity", {})
+                            self.assertIn("Perplexity 검색 10/10회 응답", paid_page)
+                            self.assertIn("Perplexity · 유료 검색 결과 제목", paid_page)
+                            self.assertIn("무료 · 오늘 수집한 주제", paid_page)
+                            post("/scout/perplexity", {})
+                            self.assertEqual(search.call_count, 10)
+                            trial = app._read_json(app.TREND_PATH, {})["perplexity_material_trial"]
+                            self.assertEqual(len(trial["rows"]), 1)
+                            self.assertEqual(len(trial["baseline"]), 1)
                     self.assertIn("오늘 수집한 주제", app._read_json(app.TREND_PATH, {})["trends"][0]["keyword"])
                     self.assertEqual(app._read_json(app.TREND_PATH, {})["trends"][0]["category"], "종합")
                     scout_pack = {"generated_at": "2026-11-26T00:00:00Z", "candidates": [

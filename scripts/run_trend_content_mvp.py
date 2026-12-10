@@ -51,6 +51,7 @@ from content_engine.social_oauth import (
 from scripts.run_publishing_queue import start_scheduler
 from tak_brain.models import KnowledgeRecord
 from tak_scout.perplexity_research import PerplexityResearchProvider
+from tak_scout.perplexity_material_search import article_url_key, build_trial, candidate_key
 from tak_scout.trend_discovery import TrendDiscovery, TrendItem, discover_trends
 
 KST = ZoneInfo("Asia/Seoul")
@@ -620,6 +621,30 @@ def _scout_trends(raw: str, previous: dict) -> dict:
         **previous, "model": "tak-scout", "researched_at": generated_at[:64] if isinstance(generated_at, str) else "",
         "trends": (items + kept)[:20],
     }
+
+
+def _scout_comparison(trial: dict) -> str:
+    if trial.get("reserved"):
+        return '<p class="meta">Perplexity 비교 요청을 접수했습니다. 결과가 확인되기 전에는 중복 검색하지 않습니다.</p>'
+    rows, baseline = trial["rows"], trial["baseline"]
+    free_urls = {article_url_key(url) for row in baseline for url in row["source_urls"]}
+    free_titles = {candidate_key(row) for row in baseline}
+    new_count = sum(article_url_key(row["source_urls"][0]) not in free_urls and candidate_key(row) not in free_titles for row in rows)
+    notice = f'<p class="meta">{escape(trial["error"])}</p>' if trial.get("error") else ''
+
+    def list_rows(items):
+        return ''.join(
+            f'<li><a href="{escape(row["source_urls"][0], quote=True)}" target="_blank" rel="noopener">'
+            f'{escape(row["keyword"])}</a> · {escape(row.get("published_at", "")[:10])}</li>'
+            for row in items
+        )
+
+    return (
+        '<details id="perplexity-comparison"><summary>무료 후보와 비교</summary>'
+        f'<p>Perplexity 검색 {trial["successes"]}/{trial["attempts"]}회 응답 · 무료 후보 {len(baseline)}개 · '
+        f'Perplexity 후보 {len(rows)}개 · 주소와 제목이 겹치지 않는 후보 {new_count}개</p>{notice}'
+        f'<h3>Perplexity 후보</h3><ol>{list_rows(rows)}</ol><h3>비교한 무료 후보</h3><ol>{list_rows(baseline)}</ol></details>'
+    )
 
 
 def _scout_category_label(value: object) -> str:
@@ -1997,6 +2022,9 @@ def _page(
     if not report:
         report = {}
     trends = report.get("trends", [])
+    search_trial = report.get("perplexity_material_trial") or {}
+    if free_mode:
+        trends = [*trends, *search_trial.get("rows", [])]
     daily_rows = _daily_news_summary_rows(report)
     reviewed_entries = _brief_reviewed_entries(report)
     reviewed_by_id = {row.get("candidate_id"): row for row in reviewed_entries if isinstance(row, dict)}
@@ -2096,10 +2124,12 @@ def _page(
             f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener">출처 {i}</a>'
             for i, url in enumerate(_safe_http_urls(item.get("source_urls", [])), 1)
         )
-        prompt = _free_perplexity_prompt(item, include_shorts=False) if item.get("origin") == "tak-scout" else ""
+        is_perplexity = item.get("origin") == "perplexity-search"
+        prompt = _free_perplexity_prompt(item, include_shorts=False) if is_perplexity or item.get("origin") == "tak-scout" else ""
         if prompt:
             title = escape(str(item.get("keyword") or "제목 없는 후보"))
-            candidate_options.append(f'<option value="{index}">{title}</option>')
+            provider_label = ('Perplexity · ' if is_perplexity else '무료 · ') if search_trial.get("rows") else ''
+            candidate_options.append(f'<option value="{index}" data-search-sample="{str(is_perplexity).lower()}">{provider_label}{title}</option>')
         check_prompt = _candidate_check_prompt(item) if item.get("origin") == "tak-scout" else ""
         check_html = (
             '<details><summary>후보 근거 확인 (선택)</summary>'
@@ -2476,6 +2506,8 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {saved_drafts_html if free_mode else ''}
 <section class="toolbar" id="scout-trends" data-blog-step="source"><h2>블로그 소재 고르기</h2>
 <div class="step-actions"><form method="post" action="/scout/refresh"><button type="submit">{ '최신 소재 다시 찾기' if candidate_options else '무료 소재 찾기' }</button></form><span class="meta">{generated}</span></div>
+{'''<div class="step-actions"><form method="post" action="/scout/perplexity"><button type="submit" class="secondary">Perplexity로 소재 더 찾기</button></form><span class="meta">비교용 최대 10회 · 약 $0.05</span></div>''' if free_mode and not search_trial else ''}
+{_scout_comparison(search_trial) if free_mode and search_trial else ''}
 {candidate_picker}
 <div class="grid">{''.join(cards) if not free_mode or candidate_options else '<p>무료 소재 찾기를 누르면 최근 기사 후보가 나옵니다.</p>'}</div>
 <details><summary>소재 가져오기·쇼츠 옵션</summary>
@@ -2536,6 +2568,10 @@ if (candidatePicker) {{
   const candidates = document.querySelectorAll("[data-candidate-index]");
   const showCandidate = () => showPickedItem(candidatePicker, candidates, (item) => item.dataset.candidateIndex);
   candidatePicker.closest("label").hidden = false;
+  if (new URLSearchParams(location.search).get("scout") === "perplexity") {{
+    const paid = candidatePicker.querySelector('option[data-search-sample="true"]');
+    if (paid) candidatePicker.value = paid.value;
+  }}
   candidatePicker.addEventListener("change", showCandidate);
   showCandidate();
 }}
@@ -2596,7 +2632,7 @@ document.getElementById("scout-import").addEventListener("click", async () => {{
     button.disabled = false;
   }}
 }});
-document.querySelectorAll('form[action="/discover"], form[action="/generate"], form[action="/editorial/revise"]').forEach((form) => {{
+document.querySelectorAll('form[action="/discover"], form[action="/generate"], form[action="/editorial/revise"], form[action="/scout/perplexity"]').forEach((form) => {{
   form.addEventListener("submit", (event) => {{
     if (form.dataset.submitting === "true") {{ event.preventDefault(); return; }}
     form.dataset.submitting = "true";
@@ -3135,7 +3171,7 @@ def create_handler():
             if request_path == "/media/assets/upload":
                 self._do_post_impl()
                 return
-            if self.path in {"/discover", "/generate", "/editorial/revise", "/scout/refresh"}:
+            if self.path in {"/discover", "/generate", "/editorial/revise", "/scout/refresh", "/scout/perplexity"}:
                 if not self._validate_post_security():
                     return
                 with _AI_PROVIDER_ACTION_LOCK:
@@ -3291,6 +3327,28 @@ def create_handler():
                 except OSError:
                     self._respond(json.dumps({"error": "영상 파일을 저장하지 못했습니다. 저장 공간을 확인하세요."}, ensure_ascii=False), 507, "application/json; charset=utf-8")
                 return
+            if self.path == "/scout/perplexity":
+                report = _read_json(TREND_PATH, {})
+                key = os.getenv("TAK_SCOUT_PERPLEXITY_API_KEY", "").strip()
+                if report.get("perplexity_material_trial"):
+                    self._redirect("/?scout=perplexity#scout-trends")
+                    return
+                if not key or not _free_mode():
+                    self._respond(_page(report, _load_drafts(_postgres_drafts())[1], "Perplexity 검색을 사용할 수 없습니다."), 503)
+                    return
+                try:
+                    report = _refresh_scout_trends(report)
+                except (OSError, ValueError):
+                    self._respond(_page(report, _load_drafts(_postgres_drafts())[1], "무료 후보를 가져오지 못해 유료 검색을 시작하지 않았습니다."), 503)
+                    return
+                baseline = [row for row in report["trends"] if row.get("origin") == "tak-scout"][:10]
+                # Reserve once in the shared store before any billable request.
+                report["perplexity_material_trial"] = {"reserved": True}
+                _write_json(TREND_PATH, report)
+                report["perplexity_material_trial"] = build_trial(key, baseline, datetime.now(KST).date(), _safe_http_url)
+                _write_json(TREND_PATH, report)
+                self._redirect("/?scout=perplexity#scout-trends")
+                return
             if self.path == "/scout/refresh":
                 try:
                     report = _refresh_scout_trends(_read_json(TREND_PATH, {}))
@@ -3426,6 +3484,7 @@ def create_handler():
                 if self.path == "/manual":
                     item = _manual_trend(form)
                     report = {
+                        **report,
                         "researched_at": utc_now(), "model": "manual-input",
                         "citations": item["source_urls"],
                         "trends": [item] + (report.get("trends") or [])[:19],
@@ -3496,7 +3555,7 @@ def create_handler():
                 if self.path == "/discover":
                     provider = _paid_research_provider()
                     discovered = discover_trends(provider)
-                    report = {**discovered.to_dict(), "daily_brief": report.get("daily_brief") or {}}
+                    report = {**report, **discovered.to_dict()}
                     _write_json(TREND_PATH, report)
                     self._respond(_page(report, previews, queue_snapshot=queue.snapshot()))
                     return
