@@ -2290,19 +2290,26 @@ def _page(
         )
         if free_mode and review_details.strip():
             review_details = '<details><summary>원문 검토·원고 수정</summary>' + review_details + '</details>'
+        body_preview = f'<pre id="blog-{len(preview_cards)}">{escape(str(blog.get("body", "")))}</pre>'
+        if free_mode:
+            body_preview = '<details><summary>본문 미리보기</summary>' + body_preview + '</details>'
+        source_links = " ".join(f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener">원문 확인</a>'
+                                for url in _safe_http_urls(preview.get("source_urls", [])))
+        sources_html = f'<p class="meta">{source_links}</p>' if source_links else ''
         preview_cards.append(f"""
 <section class="preview" id="draft-{draft_fingerprint}">
   <h2>{escape(str(preview.get('keyword', '')))} {'확정된 블로그 원고' if _blog_is_finalized(preview) else '콘텐츠 미리보기'}</h2>
   {'<p class="meta">노1에서 확인하고 확정한 원고입니다. 게시 전 원문과 최신 정보를 다시 확인하세요.</p>' if _blog_is_finalized(preview) else ''}
   <p class="meta stage-two">KNOWLEDGE ID: {escape(str(preview.get('knowledge_id') or ''))} · <a href="/performance?knowledge_id={escape(str(preview.get('knowledge_id') or ''), quote=True)}">이 주제의 플랫폼별 성과 보기</a></p>
   <p class="warning">{escape(str(preview.get('warning', '')))}</p>
+  {sources_html if free_mode else ''}
   {'' if free_mode else review_details}
   <div class="blog-copy-actions">
     <button type="button" class="secondary copy" data-copy="blog-title-{len(preview_cards)}">제목 복사</button>
     <button type="button" class="copy blog-body-copy" data-copy="blog-{len(preview_cards)}">블로그 원고 복사</button>
   </div>
   <p class="blog-title-text"><b>제목</b> <span id="blog-title-{len(preview_cards)}">{escape(blog_title)}</span></p>
-  <pre id="blog-{len(preview_cards)}">{escape(str(blog.get('body', '')))}</pre>
+  {body_preview}
   {review_details if free_mode else ''}
   {f'<h3>유튜브 쇼츠 · {len(shorts)}편</h3>' if shorts else ''}
   {"".join(f'<div class="draft"><b>{escape(str(row.get("title", "")))}</b><p><b>첫 3초 후킹</b>: {escape(str(row.get("hook", "")))}</p><button type="button" class="secondary copy" data-copy="short-{len(preview_cards)}-{i}">쇼츠 대본 복사</button><pre id="short-{len(preview_cards)}-{i}">{escape(str(row.get("body", "")))}</pre></div>' for i, row in enumerate(shorts))}
@@ -2315,7 +2322,7 @@ def _page(
   <button type="button" class="secondary copy" data-copy="facebook-{len(preview_cards)}">Facebook 글 복사</button>
   <pre id="facebook-{len(preview_cards)}">{escape(facebook_message)}</pre>
   </div>
-  <p class="meta">{" ".join(f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener">원문 출처</a>' for url in _safe_http_urls(preview.get("source_urls", [])))}</p>
+  {sources_html if not free_mode else ''}
   <details class="stage-two"><summary>플랫폼 게시 예약 및 승인</summary>
     <p class="warning">승인 후에도 실제 게시 기능은 기본 비활성 상태입니다.</p>
     <form method="post" action="/queue/approve" class="queue-form">
@@ -2359,6 +2366,11 @@ def _page(
         + '건</h2>' + ''.join(legacy_approval_cards) + '</section>'
     ) if legacy_approval_cards else ''
     generated = _scout_update_label(report.get("researched_at"))
+    saved_drafts_html = (
+        f'<section aria-labelledby="saved-drafts"><h2 id="saved-drafts">저장한 원고 ({len(previews)}개)</h2>'
+        + (''.join(preview_cards) or '<p>저장하면 원고와 복사 버튼이 여기에 표시됩니다.</p>')
+        + '</section>'
+    )
     rendered_page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="tak-local-csrf-token" content="{_LOCAL_CSRF_TOKEN}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>TAK AUTO Trend Factory</title>
@@ -2384,6 +2396,10 @@ a{{color:#3157c8}}.draft{{border-top:1px solid var(--line);padding:10px 0}}
 .free-mode .free-only.draft-nav{{display:flex}}
 .free-mode header{{padding:16px 20px}}
 .free-mode nav.draft-nav{{padding:8px 0;background:none;border:0;margin:10px 0}}
+.paste-label{{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}}
+#paste-answer{{background:white;color:var(--accent);border:1px solid var(--line);min-height:44px}}
+#perplexity-draft-form textarea{{box-sizing:border-box;border:1px solid #9caac0;border-radius:10px;padding:12px;resize:vertical}}
+.draft-help,.blog-tools{{margin-top:18px}}
 .draft-help ol{{margin:8px 0;padding-inline-start:22px}}
 .draft-help li + li{{margin-top:4px}}
 .saved-draft{{padding:10px 14px;background:white;border:1px solid var(--line);border-radius:10px;margin:8px 0}}
@@ -2404,34 +2420,28 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
 <nav class="toolbar draft-nav free-only" aria-label="원고 작업">
-<a href="#scout-trends">주제 고르기</a><a href="#free-import">답변 붙여넣기</a><a href="#saved-drafts">저장한 원고</a><a href="#daily-news">뉴스 요약</a><a href="#draft-help">사용법</a>
+<a href="#scout-trends">주제 고르기</a><a href="#saved-drafts">저장한 원고</a><a href="#draft-help">사용법</a>
 </nav>
-<details class="toolbar draft-help free-only" id="draft-help"><summary>블로그 원고 사용법</summary>
-<ol>
-<li><b>주제 고르기</b>에서 후보를 고르고 <b>이 주제로 무료 원고 만들기</b>를 누릅니다.</li>
-<li>열린 Perplexity에 요청문을 붙여넣고, 나온 답변 전체를 복사합니다.</li>
-<li>탁자동에 붙여넣고 <b>저장하고 원고 보기 → 제목 복사 → 블로그 원고 복사</b>를 누릅니다.</li>
-</ol>
-<p class="meta">이미 답변이 있으면 바로 붙여넣으세요. 게시 전에는 원문을 확인하세요.</p>
-</details>
 <section class="toolbar" id="free-import"><h2>블로그 원고 붙여넣기</h2>
 <form method="post" action="/perplexity/import" id="perplexity-draft-form">
 <input type="hidden" name="candidate_title" value="{import_candidate_title}">
 <p id="free-import-status" class="meta" role="status"></p>
 {f'<p id="free-import-error" class="error" role="alert" tabindex="-1">{escape(error)}</p>' if error and import_values else ''}
-<label>Perplexity 답변 전체 <textarea name="combined_body" maxlength="16000" rows="8" placeholder="Perplexity에서 복사한 답변 전체를 여기에 붙여넣으세요.">{import_combined}</textarea></label>
+<div class="paste-label"><label for="blog-paste">Perplexity 답변 전체</label><button type="button" id="paste-answer" hidden>붙여넣기</button></div>
+<textarea id="blog-paste" name="combined_body" maxlength="16000" rows="6" placeholder="복사한 답변을 여기에 붙여넣으세요.">{import_combined}</textarea>
 {blog_url_field if not import_blog_url else ''}
+<button type="submit">원고 저장</button>
 <details id="free-import-source"{' open' if error and import_values else ''}><summary>제목·원문 주소 수정</summary>
 <label>원고 제목 <input name="title" maxlength="200" value="{import_title}"></label>
 <label>확인한 공식 원문 URL <input name="source_url" type="url" value="{import_source}"></label>
 <p class="meta">원문 주소는 답변의 ‘확인한 공식 원문 URL’에서 읽습니다.</p>
 {blog_url_field if import_blog_url else ''}
 </details>
-<button type="submit">저장하고 원고 보기</button>
 <details{" open" if import_blog or import_shorts else ""}><summary>원고를 따로 붙여넣기 (선택)</summary>
 <label>블로그 원고 <textarea name="blog_body" maxlength="8000" rows="8">{import_blog}</textarea></label>
 <label>쇼츠 대본 <textarea name="shorts_body" maxlength="8000" rows="8">{import_shorts}</textarea></label></details>
 </form></section>
+{saved_drafts_html if free_mode else ''}
 <details class="toolbar" id="scout-trends"{' open' if not free_mode else ''}><summary>탁스카우트에서 주제 고르기 ({len(trends)}개)</summary>
 <form method="post" action="/scout/refresh"><button type="submit">무료 후보 가져오기</button></form>
 <p class="meta">{generated}</p>
@@ -2441,6 +2451,12 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <button type="button" id="scout-import">파일 불러오기</button><p id="scout-import-status" role="status"></p></details>
 <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" form="perplexity-draft-form" name="include_shorts" value="yes"{import_shorts_checked}>쇼츠 대본도 함께 만들기</label>
 <div class="grid">{''.join(cards) or '<p>아직 후보가 없습니다. 무료 후보 가져오기를 누르세요.</p>'}</div></details>
+<details class="toolbar draft-help free-only" id="draft-help"><summary>블로그 원고 사용법</summary>
+<ol><li><b>주제 고르기</b>에서 원하는 후보를 선택해 Perplexity를 엽니다.</li>
+<li>Perplexity에 요청문을 붙여넣고 답변 전체를 복사합니다.</li>
+<li><a href="#free-import">탁자동에 답변을 붙여넣고</a> <b>원고 저장</b>을 누릅니다. 게시 전 원문을 확인하고 제목과 본문을 각각 복사하세요.</li></ol>
+</details>
+<details class="toolbar blog-tools"{' open' if not free_mode else ''}><summary>뉴스 요약·쇼츠·백업</summary>
 <details class="toolbar" id="daily-news"><summary>{brief_heading}</summary>
 <p class="meta">최근 7일 공개 피드의 후보입니다. 원문과 날짜를 직접 확인하고 요약을 고친 뒤 저장하세요. 확인 전 문구는 게시·쇼츠 제작에 쓰지 마세요.</p>
 {finalized_html}
@@ -2464,7 +2480,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <div class="stage-two">{connection_dashboard(verification_cache=connection_checks, oauth_connections=oauth_connections, oauth_setup=oauth_setup, oauth_storage_error=oauth_storage_error)}</div>
 <div class="stage-two">{media_upload_html}</div>
 {media_backup_html}
-<h2 id="saved-drafts">저장한 원고 ({len(previews)}개)</h2>{''.join(preview_cards) or '<p>붙여넣고 저장한 원고가 여기에 표시됩니다.</p>'}
+{saved_drafts_html if not free_mode else ''}
 {'<p><a href="/previews/backup">초안 JSON 백업 내려받기</a></p>' if previews else ''}
 <details><summary>다른 기기의 원고 백업 가져오기</summary>
 <p class="meta">현재 원고는 유지합니다. 완전히 같은 원고만 건너뛰고, 내용이 다른 원고는 같은 주제라도 둘 다 보관합니다. 가져오기 전에 현재 초안을 백업해 두세요.</p>
@@ -2472,15 +2488,16 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <button type="button" id="restore-preview-backup" data-merge="{'yes' if previews else 'no'}">{'기존 원고와 합치기' if previews else '초안 복구'}</button></p>
 <p id="preview-restore-result" class="meta" role="status"></p></details>
 {legacy_approval_html}
+</details>
 <div class="stage-two"><p><a href="/queue/diagnostics">게시 대기열 상태 진단</a> · 저장된 승인 정보와 게시 이력을 읽기 전용으로 확인합니다.</p>\n{queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}</div>
 </main><script nonce="{script_nonce}">
 function revealLinkedSection() {{
   const target = document.getElementById(window.location.hash.slice(1));
-  const details = target?.closest("details");
-  if (details && !details.open) {{
-    details.open = true;
-    target.scrollIntoView();
+  let opened = false;
+  for (let node = target; node; node = node.parentElement) {{
+    if (node.tagName === "DETAILS" && !node.open) {{ node.open = true; opened = true; }}
   }}
+  if (opened) target.scrollIntoView();
 }}
 window.addEventListener("hashchange", revealLinkedSection);
 revealLinkedSection();
@@ -2518,6 +2535,27 @@ document.querySelectorAll('form[action="/discover"], form[action="/generate"], f
   }});
 }});
 const importForm = document.getElementById("perplexity-draft-form");
+const answer = document.getElementById("blog-paste");
+const pasteButton = document.getElementById("paste-answer");
+const importStatus = document.getElementById("free-import-status");
+if (navigator.clipboard?.readText) {{
+  pasteButton.hidden = false;
+  pasteButton.addEventListener("click", async () => {{
+    if (!answer.value.trim()) {{
+      try {{
+        const text = await navigator.clipboard.readText();
+        if (text.trim() && text.length <= answer.maxLength && !answer.value.trim()) {{
+          answer.value = text;
+          importStatus.textContent = "답변을 붙여넣었습니다.";
+          answer.focus();
+          return;
+        }}
+      }} catch (_) {{ /* Keep normal paste available if clipboard access is denied. */ }}
+    }}
+    answer.focus();
+    importStatus.textContent = "답변 칸을 길게 누르거나 Ctrl+V로 붙여넣으세요.";
+  }});
+}}
 const shortsChoice = importForm.elements.namedItem("include_shorts");
 const importError = document.getElementById("free-import-error");
 if (importError) importError.focus();
@@ -2623,6 +2661,11 @@ document.addEventListener("click", async (event) => {{
   const copied = await copyText(target.textContent);
   button.textContent = copied ? "복사 완료" : "텍스트를 직접 선택하세요";
   button.classList.toggle("done", copied);
+  if (!copied && button.classList.contains("blog-body-copy")) {{
+    const preview = target.closest("details");
+    if (preview) preview.open = true;
+    target.scrollIntoView({{block: "nearest"}});
+  }}
 }});
 const uploadButton = document.getElementById("upload-media");
 if (uploadButton) uploadButton.addEventListener("click", async () => {{

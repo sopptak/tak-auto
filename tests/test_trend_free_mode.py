@@ -161,6 +161,10 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn('data-copy="blog-0">블로그 원고 복사', page)
         self.assertIn('id="blog-0">게시할 본문</pre>', page)
         self.assertNotIn("게시할 <제목>", page)
+        self.assertIn('id="paste-answer" hidden>붙여넣기', page)
+        self.assertIn('<details><summary>본문 미리보기</summary><pre id="blog-0">', page)
+        self.assertLess(page.index('id="blog-paste"'), page.index('id="saved-drafts"'))
+        self.assertLess(page.index('id="saved-drafts"'), page.index('id="daily-news"'))
 
     def test_daily_news_brief_keeps_sources_and_marks_unverified(self):
         leads = [{
