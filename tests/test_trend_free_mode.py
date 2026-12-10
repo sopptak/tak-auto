@@ -518,7 +518,10 @@ class FreeModeTests(unittest.TestCase):
                     self.assertIn('id="saved-drafts"', html)
                     self.assertIn("탁스카우트 검증 주제", html)
                     self.assertIn("요청문 보기 · 직접 복사", html)
-                    self.assertIn("이 주제로 무료 원고 만들기", html)
+                    self.assertIn("요청문 복사하고 Perplexity 열기", html)
+                    self.assertIn('id="candidate-picker"', html)
+                    for step in ("source", "paste", "copy"):
+                        self.assertIn(f'data-blog-step="{step}"', html)
                     self.assertIn("원고를 따로 붙여넣기 (선택)", html)
                     self.assertIn("입력한 내용은 그대로 유지했습니다", html)
                     self.assertNotIn('data-import-source=', html)
