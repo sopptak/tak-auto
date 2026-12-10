@@ -51,7 +51,7 @@ from content_engine.social_oauth import (
 from scripts.run_publishing_queue import start_scheduler
 from tak_brain.models import KnowledgeRecord
 from tak_scout.perplexity_research import PerplexityResearchProvider
-from tak_scout.perplexity_material_search import article_url_key, build_trial, candidate_key, is_article_link
+from tak_scout.perplexity_material_search import MaterialSearchError, article_url_key, candidate_key, find_material, is_article_link
 from tak_scout.trend_discovery import TrendDiscovery, TrendItem, discover_trends
 
 KST = ZoneInfo("Asia/Seoul")
@@ -2023,12 +2023,15 @@ def _page(
         report = {}
     trends = report.get("trends", [])
     search_trial = report.get("perplexity_material_trial") or {}
+    latest_search = report.get("perplexity_material_latest") or {}
+    paid_candidates = []
     if free_mode:
         if search_trial.get("rows"):
             search_trial = {**search_trial, "rows": [
                 row for row in search_trial["rows"] if is_article_link(row["source_urls"][0])
             ]}
-        trends = [*trends, *search_trial.get("rows", [])]
+        paid_candidates = latest_search.get("rows") or search_trial.get("rows", [])
+        trends = [*trends, *paid_candidates]
     daily_rows = _daily_news_summary_rows(report)
     reviewed_entries = _brief_reviewed_entries(report)
     reviewed_by_id = {row.get("candidate_id"): row for row in reviewed_entries if isinstance(row, dict)}
@@ -2132,7 +2135,7 @@ def _page(
         prompt = _free_perplexity_prompt(item, include_shorts=False) if is_perplexity or item.get("origin") == "tak-scout" else ""
         if prompt:
             title = escape(str(item.get("keyword") or "제목 없는 후보"))
-            provider_label = ('Perplexity · ' if is_perplexity else '무료 · ') if search_trial.get("rows") else ''
+            provider_label = ('Perplexity · ' if is_perplexity else '무료 · ') if paid_candidates else ''
             candidate_options.append(f'<option value="{index}" data-search-sample="{str(is_perplexity).lower()}">{provider_label}{title}</option>')
         check_prompt = _candidate_check_prompt(item) if item.get("origin") == "tak-scout" else ""
         check_html = (
@@ -2509,8 +2512,9 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 </form></section>
 {saved_drafts_html if free_mode else ''}
 <section class="toolbar" id="scout-trends" data-blog-step="source"><h2>블로그 소재 고르기</h2>
-<div class="step-actions"><form method="post" action="/scout/refresh"><button type="submit">{ '최신 소재 다시 찾기' if candidate_options else '무료 소재 찾기' }</button></form><span class="meta">{generated}</span></div>
-{'''<div class="step-actions"><form method="post" action="/scout/perplexity"><button type="submit" class="secondary">Perplexity로 소재 더 찾기</button></form><span class="meta">비교용 최대 10회 · 약 $0.05</span></div>''' if free_mode and not search_trial else ''}
+<div class="step-actions"><form method="post" action="/scout/refresh"><button type="submit">{ '무료 소재 다시 찾기' if candidate_options else '무료 소재 찾기' }</button></form><span class="meta">{generated}</span></div>
+{'''<div class="step-actions"><form method="post" action="/scout/perplexity"><button type="submit" class="secondary">Perplexity로 소재 더 찾기</button></form><span class="meta">누를 때만 유료 검색 1회 · 약 $0.005</span></div>''' if free_mode else ''}
+{f'<p class="meta">{escape(latest_search["notice"])}</p>' if free_mode and latest_search.get("notice") else ''}
 {_scout_comparison(search_trial) if free_mode and search_trial else ''}
 {candidate_picker}
 <div class="grid">{''.join(cards) if not free_mode or candidate_options else '<p>무료 소재 찾기를 누르면 최근 기사 후보가 나옵니다.</p>'}</div>
@@ -3334,22 +3338,27 @@ def create_handler():
             if self.path == "/scout/perplexity":
                 report = _read_json(TREND_PATH, {})
                 key = os.getenv("TAK_SCOUT_PERPLEXITY_API_KEY", "").strip()
-                if report.get("perplexity_material_trial"):
-                    self._redirect("/?scout=perplexity#scout-trends")
-                    return
                 if not key or not _free_mode():
                     self._respond(_page(report, _load_drafts(_postgres_drafts())[1], "Perplexity 검색을 사용할 수 없습니다."), 503)
                     return
+                latest = report.get("perplexity_material_latest") or {}
+                batch = latest.get("next_batch", 0)
                 try:
-                    report = _refresh_scout_trends(report)
-                except (OSError, ValueError):
-                    self._respond(_page(report, _load_drafts(_postgres_drafts())[1], "무료 후보를 가져오지 못해 유료 검색을 시작하지 않았습니다."), 503)
-                    return
-                baseline = [row for row in report["trends"] if row.get("origin") == "tak-scout"][:10]
-                # Reserve once in the shared store before any billable request.
-                report["perplexity_material_trial"] = {"reserved": True}
-                _write_json(TREND_PATH, report)
-                report["perplexity_material_trial"] = build_trial(key, baseline, datetime.now(KST).date(), _safe_http_url)
+                    found = find_material(key, datetime.now(KST).date(), _safe_http_url, batch=batch)
+                except MaterialSearchError as error:
+                    notice = str(error)
+                else:
+                    free_urls = {article_url_key(url) for row in report.get("trends", [])
+                                 for url in _safe_http_urls(row.get("source_urls", []))}
+                    rows = [row for row in found if article_url_key(row["source_urls"][0]) not in free_urls]
+                    if rows:
+                        latest["rows"] = rows
+                        notice = f"Perplexity 소재 {len(rows)}개를 찾았습니다. 소재 목록에서 골라보세요."
+                    else:
+                        notice = "이번 검색에서 새 소재를 찾지 못했습니다. 이전 후보를 그대로 보여드립니다."
+                    latest["next_batch"] = (batch + 1) % 2
+                latest["notice"] = notice
+                report["perplexity_material_latest"] = latest
                 _write_json(TREND_PATH, report)
                 self._redirect("/?scout=perplexity#scout-trends")
                 return

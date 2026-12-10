@@ -1,12 +1,11 @@
-"""A single, bounded Search API trial for blog discovery."""
-from concurrent.futures import ThreadPoolExecutor
+"""Search for material using one billed request per explicit action."""
 from datetime import date, timedelta
 from http.client import HTTPSConnection, HTTPException
 import json
 from urllib.parse import urlsplit
 
 
-TRIAL_QUERIES = (
+MATERIAL_QUERIES = (
     ("경제", "한국 경제 이번 주 금리 물가 한국은행 통계청 발표"),
     ("금융", "한국 증시 이번 주 반도체 주요 기업 실적 공시"),
     ("부동산", "한국 부동산 이번 주 아파트 거래량 매매가격 한국부동산원"),
@@ -20,13 +19,15 @@ TRIAL_QUERIES = (
 )
 
 
-class SearchTrialError(RuntimeError):
+class MaterialSearchError(RuntimeError):
     """An API request failed without exposing credentials or response bodies."""
 
 
-def search_once(key: str, query: str) -> list:
-    payload = {"query": query, "country": "KR", "search_language_filter": ["ko"],
-               "search_recency_filter": "week", "max_results": 4, "max_tokens_per_page": 160}
+def search_once(key: str, queries: list[str]) -> list:
+    if not 1 <= len(queries) <= 5:
+        raise ValueError("검색어는 한 요청에 최대 5개입니다.")
+    payload = {"query": queries, "country": "KR", "search_language_filter": ["ko"],
+               "search_recency_filter": "week", "max_results": 20, "max_tokens_per_page": 160}
     connection = HTTPSConnection("api.perplexity.ai", timeout=8)
     try:
         connection.request("POST", "/search", json.dumps(payload), {
@@ -34,16 +35,16 @@ def search_once(key: str, query: str) -> list:
         })
         response = connection.getresponse()
         if response.status != 200:
-            raise SearchTrialError(f"Perplexity 검색 요청이 실패했습니다 (HTTP {response.status}).")
+            raise MaterialSearchError(f"Perplexity 검색 요청이 실패했습니다 (HTTP {response.status}).")
         raw = response.read(128_001)
         if len(raw) > 128_000:
-            raise SearchTrialError("Perplexity 검색 응답이 너무 큽니다.")
+            raise MaterialSearchError("Perplexity 검색 응답이 너무 큽니다.")
         results = json.loads(raw).get("results")
         if not isinstance(results, list):
-            raise SearchTrialError("Perplexity 검색 응답에 결과 목록이 없습니다.")
-        return results[:4]
+            raise MaterialSearchError("Perplexity 검색 응답에 결과 목록이 없습니다.")
+        return results[:20]
     except (OSError, HTTPException, ValueError, AttributeError):
-        raise SearchTrialError("Perplexity 검색 연결 또는 응답을 확인하지 못했습니다.") from None
+        raise MaterialSearchError("Perplexity 검색 연결 또는 응답을 확인하지 못했습니다.") from None
     finally:
         connection.close()
 
@@ -64,55 +65,37 @@ def is_article_link(url: str) -> bool:
     } and "author" not in path.casefold().split("/"))
 
 
-def build_trial(key: str, baseline: list[dict], today: date, safe_url) -> dict:
-    def search(entry):
-        category, query = entry
-        try:
-            return (category, search_once(key, query), "")
-        except SearchTrialError as error:
-            return (category, [], str(error))
-
-    first = search(TRIAL_QUERIES[0])
-    batches = [first]
-    if not first[2]:
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            batches.extend(executor.map(search, TRIAL_QUERIES[1:]))
-
+def find_material(key: str, today: date, safe_url, *, batch: int) -> list[dict]:
+    start = (batch % 2) * 5
+    rows = search_once(key, [query for _category, query in MATERIAL_QUERIES[start:start + 5]])
     candidates, seen_urls, seen_titles = [], set(), set()
-    # Take the best result of each query before taking a second from any query.
-    for rank in range(4):
-        for category, rows, _error in batches:
-            if len(rows) <= rank or not isinstance(row := rows[rank], dict):
-                continue
-            url = safe_url(row.get("url"))
-            title = row.get("title")
-            snippet = row.get("snippet")
-            if not url or not url.startswith("https://") or not isinstance(title, str) or not isinstance(snippet, str):
-                continue
-            title, snippet = " ".join(title.split())[:200], " ".join(snippet.split())[:240]
-            if not title or len(snippet) < 20:
-                continue
-            try:
-                published = date.fromisoformat(row.get("date"))
-            except (ValueError, TypeError):
-                continue
-            if not today - timedelta(days=7) <= published <= today:
-                continue
-            host, path, query = article_url_key(url)
-            if not is_article_link(url):
-                continue
-            item = {"keyword": title, "summary": snippet, "source_urls": [url], "source_name": host,
-                    "published_at": published.isoformat(), "category": category, "origin": "perplexity-search"}
-            title_key = candidate_key(item)
-            if not title_key or (host, path, query) in seen_urls or title_key in seen_titles:
-                continue
-            seen_urls.add((host, path, query))
-            seen_titles.add(title_key)
-            candidates.append(item)
-            if len(candidates) == 10:
-                break
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = safe_url(row.get("url"))
+        title, snippet = row.get("title"), row.get("snippet")
+        if not url or not url.startswith("https://") or not is_article_link(url):
+            continue
+        if not isinstance(title, str) or not isinstance(snippet, str):
+            continue
+        title, snippet = " ".join(title.split())[:200], " ".join(snippet.split())[:240]
+        if not title or len(snippet) < 20:
+            continue
+        try:
+            published = date.fromisoformat(row.get("date"))
+        except (ValueError, TypeError):
+            continue
+        if not today - timedelta(days=7) <= published <= today:
+            continue
+        url_key = article_url_key(url)
+        item = {"keyword": title, "summary": snippet, "source_urls": [url], "source_name": url_key[0],
+                "published_at": published.isoformat(), "category": "Perplexity", "origin": "perplexity-search"}
+        title_key = candidate_key(item)
+        if not title_key or url_key in seen_urls or title_key in seen_titles:
+            continue
+        seen_urls.add(url_key)
+        seen_titles.add(title_key)
+        candidates.append(item)
         if len(candidates) == 10:
             break
-    errors = [error for _category, _rows, error in batches if error]
-    return {"attempts": len(batches), "successes": len(batches) - len(errors),
-            "error": errors[0] if errors else "", "rows": candidates, "baseline": baseline}
+    return candidates

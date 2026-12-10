@@ -504,15 +504,19 @@ class FreeModeTests(unittest.TestCase):
                                     "url": "https://nid.naver.com/nidlogin.logout", "date": datetime.now(app.KST).date().isoformat(),
                                 }]) as search:
                             paid_page = post("/scout/perplexity", {})
-                            self.assertIn("Perplexity 검색 10/10회 응답", paid_page)
+                            self.assertIn("Perplexity 소재 1개를 찾았습니다", paid_page)
+                            self.assertIn("Perplexity로 소재 더 찾기", paid_page)
                             self.assertIn("Perplexity · 유료 검색 결과 제목", paid_page)
                             self.assertIn("무료 · 오늘 수집한 주제", paid_page)
                             self.assertNotIn("로그인 경유 결과", paid_page)
+                            with urlopen(origin, timeout=5):
+                                self.assertEqual(search.call_count, 1)
                             post("/scout/perplexity", {})
-                            self.assertEqual(search.call_count, 10)
-                            trial = app._read_json(app.TREND_PATH, {})["perplexity_material_trial"]
-                            self.assertEqual(len(trial["rows"]), 1)
-                            self.assertEqual(len(trial["baseline"]), 1)
+                            self.assertEqual(search.call_count, 2)
+                            self.assertTrue(all(len(call.args[1]) == 5 for call in search.call_args_list))
+                            self.assertNotEqual(search.call_args_list[0].args[1], search.call_args_list[1].args[1])
+                            latest = app._read_json(app.TREND_PATH, {})["perplexity_material_latest"]
+                            self.assertEqual(len(latest["rows"]), 1)
                     self.assertIn("오늘 수집한 주제", app._read_json(app.TREND_PATH, {})["trends"][0]["keyword"])
                     self.assertEqual(app._read_json(app.TREND_PATH, {})["trends"][0]["category"], "종합")
                     scout_pack = {"generated_at": "2026-11-26T00:00:00Z", "candidates": [
