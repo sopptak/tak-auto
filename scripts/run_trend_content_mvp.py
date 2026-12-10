@@ -2453,6 +2453,39 @@ def _page(
         + (''.join(preview_cards) or '<p>저장한 원고가 없습니다. <a href="#free-import">답변을 붙여넣어 원고를 저장하세요.</a></p>')
         + '</section>'
     )
+    advanced_tools_html = f"""<details class="toolbar blog-tools" open><summary>뉴스 요약·쇼츠·백업</summary>
+<details class="toolbar" id="daily-news"><summary>{brief_heading}</summary>
+<p class="meta">최근 7일 공개 피드의 후보입니다. 원문과 날짜를 직접 확인하고 요약을 고친 뒤 저장하세요. 확인 전 문구는 게시·쇼츠 제작에 쓰지 마세요.</p>
+{finalized_html}
+{storyboard_html}
+<p>검토한 요약: {len(reviewed_entries)}개 / 확정 가능: 5~10개</p>
+{f'<details><summary>저장한 검토 요약 ({len(reviewed_entries)}개)</summary><ol>{reviewed_cards}</ol></details>' if reviewed_entries else ''}
+{f'<form method="post" action="/news-brief/finalize"><button type="submit">검토한 뉴스 요약 확정</button></form>' if 5 <= len(reviewed_entries) <= 10 else ''}
+{f'<button type="button" class="secondary copy" data-copy="daily-news-copy">미검증 후보 복사</button><ol>{daily_cards}</ol><pre id="daily-news-copy" hidden>{escape(daily_copy)}</pre>' if daily_rows else '<p>무료 후보를 가져오면 최대 10개를 여기에서 볼 수 있습니다.</p>'}
+</details>
+<section class="toolbar manual-entry"><h2>자료 직접 입력 · 무료</h2>
+<p>{"무료 모드: 외부 AI 요청 없이 템플릿 초안을 만듭니다." if _free_mode() else "현재 AI 모드: 조사·생성·자동 수정은 API 이용료가 발생할 수 있습니다."}</p>
+<form method="post" action="/manual">
+<label>주제 <input name="keyword" maxlength="200" required></label>
+<label>출처 URL <input name="source_url" type="url" required></label>
+<label>확인한 근거 (각 12자 이상, 3줄 이상)<textarea name="facts" maxlength="12000" rows="5" required></textarea></label>
+<button type="submit">자료 저장</button></form></section>
+<section class="toolbar stage-two"><h2>최신 트렌드 조사</h2>
+<p>Perplexity가 최근 7일 공개 웹 자료를 바탕으로 여러 분야의 키워드 최대 20개를 발굴합니다. 선택 키워드 콘텐츠 생성에도 Perplexity API를 한 번 더 사용합니다.</p>
+<form method="post" action="/discover"><button type="submit">Perplexity 최신 트렌드 TOP 20 조사</button></form>
+<p class="meta">검색량 순위가 아니라 최신 근거·한국 독자 관련성·콘텐츠 설명 가치에 따른 편집 후보입니다.</p></section>
+<div class="stage-two">{connection_dashboard(verification_cache=connection_checks, oauth_connections=oauth_connections, oauth_setup=oauth_setup, oauth_storage_error=oauth_storage_error)}</div>
+<div class="stage-two">{media_upload_html}</div>
+{media_backup_html}
+{saved_drafts_html}
+{'<p><a href="/previews/backup">초안 JSON 백업 내려받기</a></p>' if previews else ''}
+<details><summary>다른 기기의 원고 백업 가져오기</summary>
+<p class="meta">현재 원고는 유지합니다. 완전히 같은 원고만 건너뛰고, 내용이 다른 원고는 같은 주제라도 둘 다 보관합니다. 가져오기 전에 현재 초안을 백업해 두세요.</p>
+<p><label>초안 백업 JSON <input type="file" id="preview-backup-file" accept=".json,application/json"></label>
+<button type="button" id="restore-preview-backup" data-merge="{'yes' if previews else 'no'}">{'기존 원고와 합치기' if previews else '초안 복구'}</button></p>
+<p id="preview-restore-result" class="meta" role="status"></p></details>
+</details>
+""" if not free_mode else ""
     rendered_page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="tak-local-csrf-token" content="{_LOCAL_CSRF_TOKEN}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>TAK AUTO Trend Factory</title>
@@ -2549,39 +2582,8 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <li>Perplexity에 요청문을 붙여넣고 답변 전체를 복사합니다.</li>
 <li><a href="#free-import">탁자동에 답변을 붙여넣고</a> <b>원고 저장</b>을 누릅니다. 게시 전 원문을 확인하고 제목과 본문을 각각 복사하세요.</li></ol>
 </details>
-<details class="toolbar blog-tools"{' open' if not free_mode else ''}><summary>뉴스 요약·쇼츠·백업</summary>
-<details class="toolbar" id="daily-news"><summary>{brief_heading}</summary>
-<p class="meta">최근 7일 공개 피드의 후보입니다. 원문과 날짜를 직접 확인하고 요약을 고친 뒤 저장하세요. 확인 전 문구는 게시·쇼츠 제작에 쓰지 마세요.</p>
-{finalized_html}
-{storyboard_html}
-<p>검토한 요약: {len(reviewed_entries)}개 / 확정 가능: 5~10개</p>
-{f'<details><summary>저장한 검토 요약 ({len(reviewed_entries)}개)</summary><ol>{reviewed_cards}</ol></details>' if reviewed_entries else ''}
-{f'<form method="post" action="/news-brief/finalize"><button type="submit">검토한 뉴스 요약 확정</button></form>' if 5 <= len(reviewed_entries) <= 10 else ''}
-{f'<button type="button" class="secondary copy" data-copy="daily-news-copy">미검증 후보 복사</button><ol>{daily_cards}</ol><pre id="daily-news-copy" hidden>{escape(daily_copy)}</pre>' if daily_rows else '<p>무료 후보를 가져오면 최대 10개를 여기에서 볼 수 있습니다.</p>'}
-</details>
-<section class="toolbar manual-entry"><h2>자료 직접 입력 · 무료</h2>
-<p>{"무료 모드: 외부 AI 요청 없이 템플릿 초안을 만듭니다." if _free_mode() else "현재 AI 모드: 조사·생성·자동 수정은 API 이용료가 발생할 수 있습니다."}</p>
-<form method="post" action="/manual">
-<label>주제 <input name="keyword" maxlength="200" required></label>
-<label>출처 URL <input name="source_url" type="url" required></label>
-<label>확인한 근거 (각 12자 이상, 3줄 이상)<textarea name="facts" maxlength="12000" rows="5" required></textarea></label>
-<button type="submit">자료 저장</button></form></section>
-<section class="toolbar stage-two"><h2>최신 트렌드 조사</h2>
-<p>Perplexity가 최근 7일 공개 웹 자료를 바탕으로 여러 분야의 키워드 최대 20개를 발굴합니다. 선택 키워드 콘텐츠 생성에도 Perplexity API를 한 번 더 사용합니다.</p>
-<form method="post" action="/discover"><button type="submit">Perplexity 최신 트렌드 TOP 20 조사</button></form>
-<p class="meta">검색량 순위가 아니라 최신 근거·한국 독자 관련성·콘텐츠 설명 가치에 따른 편집 후보입니다.</p></section>
-<div class="stage-two">{connection_dashboard(verification_cache=connection_checks, oauth_connections=oauth_connections, oauth_setup=oauth_setup, oauth_storage_error=oauth_storage_error)}</div>
-<div class="stage-two">{media_upload_html}</div>
-{media_backup_html}
-{saved_drafts_html if not free_mode else ''}
-{'<p><a href="/previews/backup">초안 JSON 백업 내려받기</a></p>' if previews else ''}
-<details><summary>다른 기기의 원고 백업 가져오기</summary>
-<p class="meta">현재 원고는 유지합니다. 완전히 같은 원고만 건너뛰고, 내용이 다른 원고는 같은 주제라도 둘 다 보관합니다. 가져오기 전에 현재 초안을 백업해 두세요.</p>
-<p><label>초안 백업 JSON <input type="file" id="preview-backup-file" accept=".json,application/json"></label>
-<button type="button" id="restore-preview-backup" data-merge="{'yes' if previews else 'no'}">{'기존 원고와 합치기' if previews else '초안 복구'}</button></p>
-<p id="preview-restore-result" class="meta" role="status"></p></details>
-{legacy_approval_html}
-</details>
+{advanced_tools_html}
+{f'<details class="toolbar"><summary>승인 기록</summary>{legacy_approval_html}</details>' if legacy_approval_html else ''}
 <div class="stage-two"><p><a href="/queue/diagnostics">게시 대기열 상태 진단</a> · 저장된 승인 정보와 게시 이력을 읽기 전용으로 확인합니다.</p>\n{queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}</div>
 </main><script nonce="{script_nonce}">
 const blogSteps = document.body.classList.contains("free-mode") ? [...document.querySelectorAll("[data-blog-step]")] : [];

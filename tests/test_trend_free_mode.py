@@ -165,7 +165,9 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn('id="paste-answer" hidden>붙여넣기', page)
         self.assertIn('<details><summary>본문 미리보기</summary><pre id="blog-0">', page)
         self.assertLess(page.index('id="blog-paste"'), page.index('id="saved-drafts"'))
-        self.assertLess(page.index('id="saved-drafts"'), page.index('id="daily-news"'))
+        self.assertNotIn('id="daily-news"', page)
+        self.assertNotIn('href="/previews/backup"', page)
+        self.assertNotIn('id="restore-preview-backup"', page)
 
     def test_daily_news_brief_keeps_sources_and_marks_unverified(self):
         leads = [{
@@ -180,7 +182,7 @@ class FreeModeTests(unittest.TestCase):
         self.assertEqual(len(rows), 10)
         self.assertEqual(rows[0]["url"], "https://publisher.example/0")
         self.assertEqual(rows[0]["published"], "2026-12-08")
-        with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true"}):
+        with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "false"}):
             page = str(app._page({"trends": leads}, [], queue_snapshot={"items": []}))
         self.assertIn("뉴스 요약 검토 (0/5개)", page)
         self.assertIn("원문과 날짜를 직접 확인하고 요약을 고친 뒤 저장하세요", page)
@@ -285,7 +287,7 @@ class FreeModeTests(unittest.TestCase):
                         storyboard = json.loads(response.read())
                     self.assertEqual(storyboard["video_count"], 1)
                     self.assertEqual(storyboard["status"], "review_required_before_video")
-                    self.assertIn("쇼츠 구성안 복사", str(app._page(app._read_json(app.TREND_PATH, {}), [], queue_snapshot={"items": []})))
+                    self.assertNotIn("쇼츠 구성안 복사", str(app._page(app._read_json(app.TREND_PATH, {}), [], queue_snapshot={"items": []})))
                     post("/manual", {"keyword": "별도 직접 입력 주제", "source_url": "https://example.com/manual",
                                      "facts": "첫 번째 확인한 근거 자료입니다.\n두 번째 확인한 근거 자료입니다.\n세 번째 확인한 근거 자료입니다."})
                     self.assertEqual(app._read_json(app.TREND_PATH, {})["daily_brief"]["finalized"], finalized)
