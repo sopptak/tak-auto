@@ -57,6 +57,13 @@ def article_url_key(url: str) -> tuple[str, str, str]:
     return ((parsed.hostname or "").removeprefix("www."), parsed.path.rstrip("/"), parsed.query)
 
 
+def is_article_link(url: str) -> bool:
+    host, path, _query = article_url_key(url)
+    return bool(host and path and host not in {
+        "news.google.com", "news.ycombinator.com", "search.naver.com", "nid.naver.com",
+    } and "author" not in path.casefold().split("/"))
+
+
 def build_trial(key: str, baseline: list[dict], today: date, safe_url) -> dict:
     def search(entry):
         category, query = entry
@@ -92,7 +99,7 @@ def build_trial(key: str, baseline: list[dict], today: date, safe_url) -> dict:
             if not today - timedelta(days=7) <= published <= today:
                 continue
             host, path, query = article_url_key(url)
-            if not host or host in {"news.google.com", "news.ycombinator.com", "search.naver.com"} or not path:
+            if not is_article_link(url):
                 continue
             item = {"keyword": title, "summary": snippet, "source_urls": [url], "source_name": host,
                     "published_at": published.isoformat(), "category": category, "origin": "perplexity-search"}

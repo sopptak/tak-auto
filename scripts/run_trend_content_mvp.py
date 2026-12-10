@@ -51,7 +51,7 @@ from content_engine.social_oauth import (
 from scripts.run_publishing_queue import start_scheduler
 from tak_brain.models import KnowledgeRecord
 from tak_scout.perplexity_research import PerplexityResearchProvider
-from tak_scout.perplexity_material_search import article_url_key, build_trial, candidate_key
+from tak_scout.perplexity_material_search import article_url_key, build_trial, candidate_key, is_article_link
 from tak_scout.trend_discovery import TrendDiscovery, TrendItem, discover_trends
 
 KST = ZoneInfo("Asia/Seoul")
@@ -2024,6 +2024,10 @@ def _page(
     trends = report.get("trends", [])
     search_trial = report.get("perplexity_material_trial") or {}
     if free_mode:
+        if search_trial.get("rows"):
+            search_trial = {**search_trial, "rows": [
+                row for row in search_trial["rows"] if is_article_link(row["source_urls"][0])
+            ]}
         trends = [*trends, *search_trial.get("rows", [])]
     daily_rows = _daily_news_summary_rows(report)
     reviewed_entries = _brief_reviewed_entries(report)

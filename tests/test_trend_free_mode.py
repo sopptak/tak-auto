@@ -499,11 +499,15 @@ class FreeModeTests(unittest.TestCase):
                                 patch("tak_scout.perplexity_material_search.search_once", return_value=[{
                                     "title": "유료 검색 결과 제목", "snippet": "유료 검색 결과에 나온 짧은 기사 요약입니다.",
                                     "url": "https://publisher.example/paid", "date": datetime.now(app.KST).date().isoformat(),
+                                }, {
+                                    "title": "로그인 경유 결과", "snippet": "본문으로 바로 연결되지 않는 링크 결과입니다.",
+                                    "url": "https://nid.naver.com/nidlogin.logout", "date": datetime.now(app.KST).date().isoformat(),
                                 }]) as search:
                             paid_page = post("/scout/perplexity", {})
                             self.assertIn("Perplexity 검색 10/10회 응답", paid_page)
                             self.assertIn("Perplexity · 유료 검색 결과 제목", paid_page)
                             self.assertIn("무료 · 오늘 수집한 주제", paid_page)
+                            self.assertNotIn("로그인 경유 결과", paid_page)
                             post("/scout/perplexity", {})
                             self.assertEqual(search.call_count, 10)
                             trial = app._read_json(app.TREND_PATH, {})["perplexity_material_trial"]
