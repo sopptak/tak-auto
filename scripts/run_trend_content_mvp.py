@@ -760,6 +760,8 @@ def _same_preview_topic(existing: dict, incoming: dict) -> bool:
         existing_urls = set(_safe_http_urls(existing.get("source_urls") or []))
         incoming_urls = set(_safe_http_urls(incoming.get("source_urls") or []))
         if existing_source_bound and incoming_source_bound:
+            if not existing_urls and not incoming_urls and existing.get("content_model") == incoming.get("content_model") == "perplexity-free-paste":
+                return bool(existing.get("knowledge_id") and existing["knowledge_id"] == incoming.get("knowledge_id"))
             return bool(existing_urls and existing_urls == incoming_urls)
         # Laptop 1 drafts predate content_model. Match an identical article
         # without conflating separate stories that happen to share a title.
@@ -3448,7 +3450,10 @@ def create_handler():
                     source = _safe_http_url(source_input) if source_input else _official_source_url_from_answer(combined_body or blog_body)
                     if not title or len(title) > 200:
                         raise ValueError("답변에서 원고 제목을 읽지 못했습니다. Perplexity 답변에 제목을 포함하거나 1단계에서 소재를 선택하세요.")
-                    if not source or not source.startswith("https://") or (urlparse(source).hostname or "").lower().rstrip(".") in {"news.google.com", "news.ycombinator.com"}:
+                    if (source_input or source or not _free_mode()) and (
+                        not source or not source.startswith("https://")
+                        or (urlparse(source).hostname or "").lower().rstrip(".") in {"news.google.com", "news.ycombinator.com"}
+                    ):
                         raise ValueError("답변에서 원문 주소를 읽지 못했습니다. Perplexity에 '확인한 공식 원문 URL'을 포함해 달라고 한 뒤 답변 전체를 붙여넣으세요.")
                     blog_url_input = form.get("blog_url", [""])[0].strip()
                     if not blog_url_input:
@@ -3465,7 +3470,9 @@ def create_handler():
                     if include_shorts and not shorts_body:
                         raise ValueError("쇼츠도 만들기로 선택했습니다. 답변에 쇼츠 대본을 넣으세요.")
                     blog_body = _append_blog_footer(blog_body, blog_url, title)
-                    identity = hashlib.sha256((title + "\n" + source).encode("utf-8")).hexdigest()[:16]
+                    source_urls = [source] if source else []
+                    identity_parts = title + "\n" + source if source else json.dumps([title, blog_body, shorts_body], ensure_ascii=False)
+                    identity = hashlib.sha256(identity_parts.encode("utf-8")).hexdigest()[:16]
                     preview = {
                         "keyword": title, "knowledge_id": "trend-preview-" + identity,
                         "created_at": utc_now(), "status": "preview_only_not_approved",
@@ -3474,10 +3481,10 @@ def create_handler():
                         "warning": "Perplexity 무료 웹 검색에서 붙여넣은 미승인 초안입니다. 원문 사실과 최신성을 사람이 확인한 뒤 수동 게시하세요.",
                         "blog": {"title": title, "body": blog_body},
                         "shorts": ([{"title": title, "body": shorts_body}] if shorts_body else []),
-                        "threads": [], "facebook": {}, "source_urls": [source],
-                        "source_integrity": _evaluate_source_integrity({"source_urls": [source]}, {}),
+                        "threads": [], "facebook": {}, "source_urls": source_urls,
+                        "source_integrity": _evaluate_source_integrity({"source_urls": source_urls}, {}),
                     }
-                    preview["claim_coverage"] = _evaluate_claim_citation_coverage(preview, [source])
+                    preview["claim_coverage"] = _evaluate_claim_citation_coverage(preview, source_urls)
                     matching_draft = next((row for row in previews if _same_preview_topic(row, preview)), None)
                     if matching_draft and _has_reviewed_draft(matching_draft):
                         raise ValueError("이 기사에는 직접 수정한 원고가 있습니다. 기존 초안을 열어 수정하거나 복구하세요. 새 답변으로 덮어쓰지 않았습니다.")

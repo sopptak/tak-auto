@@ -687,6 +687,18 @@ class FreeModeTests(unittest.TestCase):
                     self.assertEqual(blog_only["shorts"], [])
                     self.assertIn("내 블로그: https://blog.example/my-page", blog_only["blog"]["body"])
                     self.assertIn("해시태그:", blog_only["blog"]["body"])
+                    source_free = "## 블로그 원고\n" + pasted_blog
+                    for answer in (
+                        source_free,
+                        source_free + "\n다른 시각에서 내용을 정리합니다.\n확인한 공식 원문 URL:\n"
+                        "[https://example.com/other](https://example.com/other)",
+                        source_free,
+                    ):
+                        post("/perplexity/import", {"combined_body": answer})
+                    without_sources = [row for row in app._read_json(app.PREVIEW_PATH, []) if not row.get("source_urls")]
+                    self.assertEqual(len(without_sources), 2)
+                    self.assertEqual(len({row["knowledge_id"] for row in without_sources}), 2)
+                    self.assertTrue(all(row["status"] == "preview_only_not_approved" for row in without_sources))
                     (root / "tak_auto_preferences.json").unlink()
                     saved_settings_page = app._page({}, app._read_json(app.PREVIEW_PATH, []), queue_snapshot={"items": []})
                     self.assertIn('value="https://blog.example/my-page"', saved_settings_page)
