@@ -50,8 +50,8 @@ from content_engine.social_oauth import (
 )
 from content_engine.youtube_publisher import YouTubeAPIError, YouTubeClient
 from content_engine.youtube_shorts_workflow import (
-    MAX_VIDEO_BYTES, YouTubeChannelVault, YouTubeWorkflowStore, sign_review, upload_reviewed_video,
-    verified_upload_channel, verify_review,
+    MAX_VIDEO_BYTES, SHORTS_BLOG_FOOTER, SHORTS_BLOG_URL, YouTubeChannelVault, YouTubeWorkflowStore,
+    shorts_description_with_blog, sign_review, upload_reviewed_video, verified_upload_channel, verify_review,
 )
 from scripts.run_publishing_queue import start_scheduler
 from tak_brain.models import KnowledgeRecord
@@ -2032,6 +2032,7 @@ code,pre{{overflow-wrap:anywhere}}
 <label>쇼츠 영상 (MP4) <input id="shorts-file" type="file" accept=".mp4,video/mp4" required></label>
 <label>유튜브 제목 <input id="shorts-title" maxlength="100" required></label>
 <label>설명 <textarea id="shorts-description" maxlength="5000" rows="4"></textarea></label>
+<p>설명 끝에 <a href="{SHORTS_BLOG_URL}" target="_blank" rel="noopener noreferrer">탁지점장 네이버 블로그 주소</a>가 자동으로 들어갑니다.</p>
 <button id="shorts-review" type="button">미리보기</button>
 <p id="shorts-feedback" role="status"></p>
 </section>
@@ -2046,6 +2047,9 @@ code,pre{{overflow-wrap:anywhere}}
 const fileInput = document.getElementById("shorts-file");
 const title = document.getElementById("shorts-title");
 const description = document.getElementById("shorts-description");
+const blogUrl = {json.dumps(SHORTS_BLOG_URL)};
+const blogFooter = {json.dumps(SHORTS_BLOG_FOOTER, ensure_ascii=False)};
+const reviewedDescription = document.getElementById("shorts-reviewed-description");
 const feedback = document.getElementById("shorts-feedback");
 const video = document.getElementById("shorts-video");
 const preview = document.getElementById("shorts-preview");
@@ -2092,7 +2096,9 @@ document.getElementById("shorts-review").addEventListener("click", () => {{
   }}
   document.getElementById("shorts-reviewed-file").textContent = file.name;
   document.getElementById("shorts-reviewed-title").textContent = title.value.trim();
-  document.getElementById("shorts-reviewed-description").textContent = description.value;
+  const body = description.value.split("\\n")
+    .filter(line => line.trim() !== blogFooter && line.trim() !== blogUrl).join("\\n").trim();
+  reviewedDescription.textContent = [body, blogFooter].filter(Boolean).join("\\n\\n");
   reviewed = {{ file, title: title.value.trim(), description: description.value }};
   objectUrl = URL.createObjectURL(file);
   video.src = objectUrl;
@@ -2121,6 +2127,7 @@ if (approve) {{
       }}), "application/json");
       if (reviewed !== selected) return;
       ticket = result.ticket;
+      reviewedDescription.textContent = result.description;
       approve.disabled = !confirmReview.checked;
     }} catch (error) {{
       if (reviewed === selected) uploadStatus.textContent = error.message;
@@ -3516,7 +3523,8 @@ def create_handler():
                     fields = json.loads(_read_utf8_request_body(self.rfile, length))
                     if not isinstance(fields, dict):
                         raise ValueError("영상 검토 정보가 올바르지 않습니다.")
-                    respond({"ticket": sign_review(fields, channel, signing_key)})
+                    ticket = sign_review(fields, channel, signing_key)
+                    respond({"ticket": ticket, "description": shorts_description_with_blog(fields["description"])})
                     return
 
                 ticket_line = self.rfile.readline(min(length, 50_000))

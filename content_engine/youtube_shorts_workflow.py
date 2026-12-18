@@ -16,6 +16,14 @@ from .youtube_publisher import YouTubeClient
 
 MAX_VIDEO_BYTES = 100 * 1024 * 1024
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+SHORTS_BLOG_URL = "https://blog.naver.com/tmong2"
+SHORTS_BLOG_FOOTER = f"탁지점장 네이버 블로그 · {SHORTS_BLOG_URL}"
+
+
+def shorts_description_with_blog(description: str) -> str:
+    lines = [line for line in description.splitlines() if line.strip() not in {SHORTS_BLOG_FOOTER, SHORTS_BLOG_URL}]
+    body = "\n".join(lines).strip()
+    return "\n\n".join(filter(None, (body, SHORTS_BLOG_FOOTER)))
 
 
 class YouTubeWorkflowStore(PostgresDocumentStore):
@@ -108,6 +116,9 @@ def sign_review(fields: dict, channel: dict, secret: bytes) -> str:
         raise ValueError("제목은 꺾쇠 없이 1~100자로 입력하세요.")
     if not isinstance(description, str) or len(description.encode("utf-8")) > 5000 or any(c in description for c in "<>"):
         raise ValueError("설명은 꺾쇠 없이 UTF-8 5,000바이트 이하로 입력하세요.")
+    description = shorts_description_with_blog(description)
+    if len(description.encode("utf-8")) > 5000:
+        raise ValueError("블로그 주소를 포함한 설명이 5,000바이트를 넘습니다. 설명을 줄여 주세요.")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("영상 검증 정보를 확인할 수 없습니다.")
     if type(size) is not int or not 12 <= size <= MAX_VIDEO_BYTES:

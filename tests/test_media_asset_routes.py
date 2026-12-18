@@ -102,7 +102,8 @@ class MediaAssetRouteTests(unittest.TestCase):
             client.return_value.upload_short.return_value = SimpleNamespace(video_id="private-video")
             fields = json.dumps({"title": "검토 영상", "description": "설명",
                                  "digest": hashlib.sha256(clip).hexdigest(), "size": len(clip)}).encode()
-            ticket = post("review", fields, "application/json")["ticket"].encode() + b"\n"
+            review = post("review", fields, "application/json")
+            ticket = review["ticket"].encode() + b"\n"
             client.assert_not_called()
             for data, token, status in ((ticket + clip, "wrong", 403),
                                         (b"forged\n" + clip, app._LOCAL_CSRF_TOKEN, 400),
@@ -118,6 +119,8 @@ class MediaAssetRouteTests(unittest.TestCase):
             self.assertEqual(first, {"video_id": "private-video", "visibility": "private"})
         client.return_value.upload_short.assert_called_once()
         self.assertEqual(client.return_value.upload_short.call_args.kwargs["privacy_status"], "private")
+        self.assertTrue(review["description"].endswith("https://blog.naver.com/tmong2"))
+        self.assertEqual(client.return_value.upload_short.call_args.kwargs["description"], review["description"])
 
     def test_draft_backup_preflight_checks_restore_without_starting_services(self):
         source = self.data_dir / "backup.json"
