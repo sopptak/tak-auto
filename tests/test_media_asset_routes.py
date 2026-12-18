@@ -73,6 +73,52 @@ class MediaAssetRouteTests(unittest.TestCase):
         self.assertIn('id="shorts-video" controls', html)
         self.assertNotIn("/queue/approve", html)
 
+    def test_youtube_upload_uses_reviewed_bytes_and_claims_private_upload_once(self):
+        clip = b"\x00\x00\x00\x0cftypisomvideo-for-test"
+        channel = {"account_id": "channel", "connected_at": "first",
+                   "refresh_token": "token", "granted_scopes": "https://www.googleapis.com/auth/youtube.upload"}
+        attempts = {}
+        def claim(key):
+            if key in attempts:
+                return attempts[key]
+            attempts[key] = {"status": "uploading"}
+        def complete(key, video_id):
+            attempts[key] = {"status": "uploaded", "video_id": video_id}
+        vault = SimpleNamespace(get=lambda platform: channel,
+                                store=SimpleNamespace(claim_upload=claim, complete_upload=complete))
+        def post(path, data, content_type, csrf=app._LOCAL_CSRF_TOKEN):
+            request = Request(self.base_url + "/youtube-shorts/" + path, data=data, headers={
+                "Authorization": self.auth, "X-TAK-CSRF": csrf, "Origin": self.base_url,
+                "Content-Type": content_type,
+            })
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        with patch.object(app, "_youtube_channel_vault", return_value=vault), patch.object(
+            app, "setup_status", return_value={"ready": True},
+        ), patch.object(app, "YouTubeClient") as client, patch.dict("os.environ", {
+            "YOUTUBE_OAUTH_CLIENT_ID": "test-client", "YOUTUBE_OAUTH_CLIENT_SECRET": "test-secret",
+        }):
+            client.return_value.upload_short.return_value = SimpleNamespace(video_id="private-video")
+            fields = json.dumps({"title": "검토 영상", "description": "설명",
+                                 "digest": hashlib.sha256(clip).hexdigest(), "size": len(clip)}).encode()
+            ticket = post("review", fields, "application/json")["ticket"].encode() + b"\n"
+            client.assert_not_called()
+            for data, token, status in ((ticket + clip, "wrong", 403),
+                                        (b"forged\n" + clip, app._LOCAL_CSRF_TOKEN, 400),
+                                        (ticket + clip[:-1] + b"x", app._LOCAL_CSRF_TOKEN, 400)):
+                with self.assertRaises(HTTPError) as denied:
+                    post("approve", data, "application/octet-stream", token)
+                self.assertEqual(denied.exception.code, status)
+                denied.exception.close()
+            self.assertEqual(attempts, {})
+            first = post("approve", ticket + clip, "application/octet-stream")
+            repeated = post("approve", ticket + clip, "application/octet-stream")
+            self.assertEqual(first, repeated)
+            self.assertEqual(first, {"video_id": "private-video", "visibility": "private"})
+        client.return_value.upload_short.assert_called_once()
+        self.assertEqual(client.return_value.upload_short.call_args.kwargs["privacy_status"], "private")
+
     def test_draft_backup_preflight_checks_restore_without_starting_services(self):
         source = self.data_dir / "backup.json"
         original = '[{"keyword":"비공개 초안","blog":{}}]\n'.encode("utf-8")

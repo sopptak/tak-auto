@@ -283,7 +283,8 @@ class OAuthTokenVault:
         with self._lock:
             rows = self._load()
             existing = rows.get(platform, {})
-            if platform == "youtube_shorts" and not record["refresh_token"] and isinstance(existing, dict):
+            if (platform == "youtube_shorts" and not record["refresh_token"] and isinstance(existing, dict)
+                    and existing.get("account_id") == record["account_id"]):
                 # Google may omit refresh_token on a later consent flow. Keep the
                 # previously encrypted refresh token so a reconnect does not
                 # silently disable future access-token renewal.

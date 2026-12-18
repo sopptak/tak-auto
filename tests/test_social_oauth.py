@@ -197,6 +197,25 @@ class SocialOAuthTests(unittest.TestCase):
             self.assertEqual(public["refresh_token_configured"], "true")
             self.assertNotIn("long-lived-refresh", str(public))
 
+    def test_persistent_youtube_vault_survives_a_new_instance_and_does_not_reuse_another_channel_token(self):
+        from types import SimpleNamespace
+        from cryptography.fernet import Fernet
+        from content_engine.youtube_shorts_workflow import YouTubeChannelVault
+
+        data = {}
+        storage = SimpleNamespace(read_connection=lambda: data.get("token"),
+                                  write_connection=lambda blob: data.update(token=blob))
+        key = Fernet.generate_key().decode()
+        first = YouTubeChannelVault(storage, key)
+        first.save("youtube_shorts", {"access_token": "initial", "refresh_token": "long-lived-refresh"},
+                   {"account_id": "one"})
+        self.assertNotIn("long-lived-refresh", data["token"])
+        after_restart = YouTubeChannelVault(storage, key)
+        self.assertEqual(after_restart.get("youtube_shorts")["refresh_token"], "long-lived-refresh")
+        with self.assertRaises(SocialOAuthError):
+            after_restart.save("youtube_shorts", {"access_token": "another"}, {"account_id": "two"})
+        self.assertEqual(after_restart.get("youtube_shorts")["account_id"], "one")
+
     def test_vault_rejects_first_youtube_connection_without_refresh_token(self):
         with tempfile.TemporaryDirectory() as directory:
             vault = OAuthTokenVault(Path(directory) / "tokens.enc", self.key)

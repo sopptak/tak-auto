@@ -48,6 +48,11 @@ from content_engine.social_oauth import (
     FLOW_TTL_SECONDS, OAuthFlowRegistry, OAuthTokenVault, PROVIDERS, SocialOAuthClient,
     SocialOAuthError, build_callback_error_page, callback_uri, facebook_page_selection_page, setup_status,
 )
+from content_engine.youtube_publisher import YouTubeAPIError, YouTubeClient
+from content_engine.youtube_shorts_workflow import (
+    MAX_VIDEO_BYTES, YouTubeChannelVault, YouTubeWorkflowStore, sign_review, upload_reviewed_video,
+    verified_upload_channel, verify_review,
+)
 from scripts.run_publishing_queue import start_scheduler
 from tak_brain.models import KnowledgeRecord
 from tak_scout.perplexity_research import PerplexityResearchProvider
@@ -1967,42 +1972,56 @@ class _CSPNonceHTML(str):
         return instance
 
 
+def _youtube_channel_vault() -> YouTubeChannelVault:
+    store = YouTubeWorkflowStore(
+        os.getenv("TAK_AUTO_DATA_DSN") or os.getenv("TAK_AUTO_QUEUE_DSN", ""),
+        ssl_root_cert=os.getenv("TAK_AUTO_DATA_SSL_ROOT_CERT") or os.getenv("TAK_AUTO_QUEUE_SSL_ROOT_CERT") or "system",
+    )
+    return YouTubeChannelVault(store, os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
+
+
 def _youtube_shorts_page() -> _CSPNonceHTML:
-    platform = "youtube_shorts"
-    connections, storage_error = _read_oauth_connections()
-    setup = _oauth_setup_statuses(storage_error)[platform]
-    channel = connections.get(platform, {})
-    ready = _publishing_platform_readiness(
-        connections, media_available=True, public_media_ready=False,
-    )["youtube_shorts"]
-    if ready:
+    setup = setup_status("youtube_shorts")
+    channel = None
+    storage_error = ""
+    try:
+        vault = _youtube_channel_vault()
+        channel = verified_upload_channel(vault)
+    except (DocumentStoreError, SocialOAuthError) as error:
+        storage_error = str(error)
+    except ValueError:
+        pass
+    ready = bool(channel and setup["ready"])
+    if channel:
         label = channel.get("account_name") or channel.get("account_id")
         status = f"연결된 채널 · {escape(str(label))}"
-    elif channel:
-        status = "연결 정보가 있지만 업로드 권한을 다시 확인해야 합니다."
     else:
-        status = "채널 연결 전"
+        status = "채널 연결 또는 업로드 권한 확인이 필요합니다."
     connect = ""
-    if setup["ready"]:
+    if setup["ready"] and not storage_error:
         connect = '<p><a href="/connections/oauth/youtube_shorts">Google에서 채널 연결하기</a></p>'
-    else:
+    elif setup["missing"]:
         missing = escape(", ".join(str(name) for name in setup["missing"]))
         connect = f"<p>연결에 필요한 설정 <code>{missing}</code></p>"
     redirect = escape(str(setup.get("redirect_uri") or ""))
     redirect_hint = f"<p>Google에 등록할 콜백 주소 <code>{redirect}</code></p>" if redirect else ""
-    storage_notice = (
-        "<p>운영 서버의 연결 저장소는 임시입니다. 재시작 후에도 연결을 유지하려면 영속 저장소가 필요합니다.</p>"
-        if USING_EPHEMERAL_STORAGE else ""
+    storage_notice = f'<p role="status">{escape(storage_error)}</p>' if storage_error else ""
+    approve_controls = (
+        '<label><input type="checkbox" id="shorts-confirm"> 영상과 게시 문구를 확인했습니다.</label>'
+        '<button id="shorts-approve" type="button" disabled>승인하고 비공개 업로드</button>'
+        if ready else '<p>채널 연결 후 비공개 업로드를 승인할 수 있습니다.</p>'
     )
     nonce = secrets.token_urlsafe(18)
     page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>탁자동 · 유튜브 쇼츠 준비</title>
+<meta name="tak-shorts-csrf" content="{_LOCAL_CSRF_TOKEN}">
 <style>
 *{{box-sizing:border-box}}body{{margin:0;background:#f3f5f9;color:#182235;font:16px/1.6 system-ui,sans-serif}}
 main{{max-width:720px;margin:auto;padding:20px 16px 40px}}section{{background:white;border:1px solid #dfe5ee;border-radius:14px;padding:18px;margin:14px 0}}
 h1,h2{{margin:0 0 12px}}h1{{font-size:26px}}h2{{font-size:19px}}a{{color:#2852ba}}
 label{{display:grid;gap:5px;margin:12px 0}}input,textarea,button{{font:inherit}}input,textarea{{width:100%;padding:8px;border:1px solid #9ba9bd;border-radius:7px}}
 button{{background:#3157c8;color:white;border:0;padding:9px 14px;border-radius:7px;cursor:pointer}}
+button:disabled{{opacity:.55;cursor:not-allowed}}input[type=checkbox]{{width:auto;justify-self:start}}
 video{{display:block;max-width:100%;max-height:60vh;background:#111;margin:12px 0}}pre{{white-space:pre-wrap;font:inherit}}
 code,pre{{overflow-wrap:anywhere}}
 </style></head><body><main>
@@ -2021,7 +2040,8 @@ code,pre{{overflow-wrap:anywhere}}
 <p>첫 업로드 공개 범위 · 비공개</p>
 <video id="shorts-video" controls playsinline preload="metadata"></video>
 <p id="shorts-reviewed-file"></p><h3 id="shorts-reviewed-title"></h3>
-<pre id="shorts-reviewed-description"></pre></section>
+<pre id="shorts-reviewed-description"></pre>{approve_controls}
+<p id="shorts-upload-status" role="status"></p></section>
 </main><script nonce="{nonce}">
 const fileInput = document.getElementById("shorts-file");
 const title = document.getElementById("shorts-title");
@@ -2029,8 +2049,22 @@ const description = document.getElementById("shorts-description");
 const feedback = document.getElementById("shorts-feedback");
 const video = document.getElementById("shorts-video");
 const preview = document.getElementById("shorts-preview");
+const approve = document.getElementById("shorts-approve");
+const confirmReview = document.getElementById("shorts-confirm");
+const uploadStatus = document.getElementById("shorts-upload-status");
+const csrf = document.querySelector('meta[name="tak-shorts-csrf"]').content;
 let objectUrl;
+let reviewed;
+let ticket;
+let uploading = false;
 function clearPreview() {{
+  reviewed = undefined;
+  ticket = undefined;
+  if (approve) {{
+    approve.disabled = true;
+    confirmReview.checked = false;
+  }}
+  uploadStatus.textContent = "";
   preview.hidden = true;
   video.removeAttribute("src");
   video.load();
@@ -2040,13 +2074,14 @@ function clearPreview() {{
 }}
 for (const field of [fileInput, title, description]) field.addEventListener("input", clearPreview);
 video.addEventListener("error", () => {{
+  if (approve) approve.disabled = true;
   if (objectUrl) feedback.textContent = "이 브라우저에서 영상을 재생하지 못했습니다. MP4 파일을 확인하세요.";
 }});
 document.getElementById("shorts-review").addEventListener("click", () => {{
   clearPreview();
   const file = fileInput.files[0];
-  if (!file || !file.name.toLowerCase().endsWith(".mp4") || !file.size) {{
-    feedback.textContent = "재생할 MP4 파일을 선택하세요.";
+  if (!file || !file.name.toLowerCase().endsWith(".mp4") || !file.size || file.size > {MAX_VIDEO_BYTES}) {{
+    feedback.textContent = "100MB 이하의 MP4 파일을 선택하세요.";
     fileInput.focus();
     return;
   }}
@@ -2058,11 +2093,68 @@ document.getElementById("shorts-review").addEventListener("click", () => {{
   document.getElementById("shorts-reviewed-file").textContent = file.name;
   document.getElementById("shorts-reviewed-title").textContent = title.value.trim();
   document.getElementById("shorts-reviewed-description").textContent = description.value;
+  reviewed = {{ file, title: title.value.trim(), description: description.value }};
   objectUrl = URL.createObjectURL(file);
   video.src = objectUrl;
   preview.hidden = false;
   document.getElementById("shorts-preview-heading").focus();
 }});
+async function postShorts(path, body, contentType) {{
+  const response = await fetch(path, {{
+    method: "POST",
+    headers: {{ "Content-Type": contentType, "X-TAK-CSRF": csrf }},
+    body,
+  }});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}}
+if (approve) {{
+  video.addEventListener("loadeddata", async () => {{
+    const selected = reviewed;
+    if (!selected) return;
+    try {{
+      const checksum = await crypto.subtle.digest("SHA-256", await selected.file.arrayBuffer());
+      const digest = Array.from(new Uint8Array(checksum), byte => byte.toString(16).padStart(2, "0")).join("");
+      const result = await postShorts("/youtube-shorts/review", JSON.stringify({{
+        title: selected.title, description: selected.description, digest, size: selected.file.size,
+      }}), "application/json");
+      if (reviewed !== selected) return;
+      ticket = result.ticket;
+      approve.disabled = !confirmReview.checked;
+    }} catch (error) {{
+      if (reviewed === selected) uploadStatus.textContent = error.message;
+    }}
+  }});
+  confirmReview.addEventListener("change", () => {{
+    approve.disabled = uploading || !ticket || !confirmReview.checked;
+  }});
+  approve.addEventListener("click", async () => {{
+    if (uploading || !ticket || !confirmReview.checked || !reviewed) return;
+    uploading = true;
+    approve.disabled = true;
+    const controls = [fileInput, title, description, document.getElementById("shorts-review"), confirmReview];
+    for (const control of controls) control.disabled = true;
+    uploadStatus.textContent = "유튜브에 비공개로 업로드 중입니다.";
+    try {{
+      const result = await postShorts("/youtube-shorts/approve",
+        new Blob([ticket + "\\n", reviewed.file]), "application/octet-stream");
+      const link = document.createElement("a");
+      link.href = "https://studio.youtube.com/video/" + encodeURIComponent(result.video_id) + "/edit";
+      link.textContent = "YouTube Studio에서 확인";
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      uploadStatus.replaceChildren("비공개 업로드 완료 · ", link);
+    }} catch (error) {{
+      uploadStatus.textContent = error.message || "업로드 결과를 확인할 수 없습니다. YouTube Studio를 확인하세요.";
+    }} finally {{
+      ticket = undefined;
+      uploading = false;
+      for (const control of controls) control.disabled = false;
+      confirmReview.checked = false;
+    }}
+  }});
+}}
 </script></body></html>"""
     return _CSPNonceHTML(page, nonce)
 
@@ -3133,9 +3225,12 @@ def create_handler():
                 self._respond("지원하지 않는 SNS입니다.", 404, "text/plain; charset=utf-8")
                 return
             try:
-                _, storage_error = _read_oauth_connections()
-                if storage_error:
-                    raise SocialOAuthError(storage_error)
+                if platform == "youtube_shorts":
+                    _youtube_channel_vault().get(platform)
+                else:
+                    _, storage_error = _read_oauth_connections()
+                    if storage_error:
+                        raise SocialOAuthError(storage_error)
                 setup = setup_status(platform)
                 if not setup["ready"]:
                     raise SocialOAuthError("웹 연결 설정이 필요합니다: " + ", ".join(str(x) for x in setup["missing"]))
@@ -3145,10 +3240,15 @@ def create_handler():
                 url = SocialOAuthClient().authorization_url(platform, redirect, state, verifier)
                 secure = _oauth_cookie_is_secure(platform)
                 self._redirect(url, cookie=_oauth_cookie(f"tak_oauth_{platform}", state, secure=secure))
-            except SocialOAuthError as error:
-                self._respond(_page(_read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1], str(error)), 400)
+            except (SocialOAuthError, DocumentStoreError) as error:
+                if platform == "youtube_shorts":
+                    self._respond(build_callback_error_page(platform, str(error)), 400)
+                else:
+                    self._respond(_page(_read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1], str(error)), 400)
 
         def _finish_oauth(self, platform: str):
+            if platform == "youtube_shorts" and not self._require_auth():
+                return
             cookie_platform = platform if platform in PROVIDERS else "invalid"
             cookie_name = f"tak_oauth_{cookie_platform}"
             secure = _oauth_cookie_is_secure(platform)
@@ -3176,11 +3276,12 @@ def create_handler():
                     select_cookie = _oauth_cookie("tak_facebook_selection", selection_id, secure=secure)
                     self._respond(facebook_page_selection_page(selection_id, choices), cookie=[clear_cookie, select_cookie])
                     return
-                _oauth_vault().save(platform, result["tokens"], result["profile"], scopes=str(result.get("scopes", "")))
+                vault = _youtube_channel_vault() if platform == "youtube_shorts" else _oauth_vault()
+                vault.save(platform, result["tokens"], result["profile"], scopes=str(result.get("scopes", "")))
                 destination = "/youtube-shorts" if platform == "youtube_shorts" else "/?connected=" + platform
                 self._redirect(destination, cookie=clear_cookie)
-            except (SocialOAuthError, KeyError, TypeError, ValueError) as error:
-                safe_message = str(error) if isinstance(error, SocialOAuthError) else "SNS 연결 정보를 처리하지 못했습니다. 다시 연결하세요."
+            except (SocialOAuthError, DocumentStoreError, KeyError, TypeError, ValueError) as error:
+                safe_message = str(error) if isinstance(error, (SocialOAuthError, DocumentStoreError)) else "SNS 연결 정보를 처리하지 못했습니다. 다시 연결하세요."
                 self._respond(build_callback_error_page(platform, safe_message), 400, cookie=clear_cookie)
 
         def do_GET(self):
@@ -3304,6 +3405,9 @@ def create_handler():
             # use their own asset-store path and do not hold this lock.
             global _AI_PROVIDER_ACTION_IN_FLIGHT
             request_path = urlparse(self.path).path
+            if request_path in {"/youtube-shorts/review", "/youtube-shorts/approve"}:
+                self._handle_youtube_shorts(request_path == "/youtube-shorts/approve")
+                return
             if request_path == "/media/assets/upload":
                 self._do_post_impl()
                 return
@@ -3379,6 +3483,60 @@ def create_handler():
             self._prefetched_form_body = body
             token = parse_qs(body).get("_tak_csrf", [""])[0]
             return bool(token) and hmac.compare_digest(token.encode(), _LOCAL_CSRF_TOKEN.encode())
+        def _handle_youtube_shorts(self, approve: bool):
+            def respond(payload, status=200):
+                self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
+
+            if not self._require_auth():
+                return
+            self.close_connection = True
+            origin = self.headers.get("Origin", "")
+            csrf = self.headers.get("X-TAK-CSRF", "").encode()
+            same_origin = _same_origin(
+                origin, self.headers.get("Host", ""), self.headers.get("X-Forwarded-Proto", "http"),
+                os.getenv("TAK_AUTO_PUBLIC_URL", ""),
+            )
+            if not hmac.compare_digest(csrf, _LOCAL_CSRF_TOKEN.encode()) or (origin not in {"", "null"} and not same_origin):
+                respond({"error": "쇼츠 준비 화면을 다시 열고 검토하세요."}, 403)
+                return
+            try:
+                content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                length = _request_body_content_length(self.headers)
+                if approve:
+                    if content_type != "application/octet-stream" or not 0 < length <= MAX_VIDEO_BYTES + 50_000:
+                        raise ValueError("100MB 이하의 검토한 MP4 영상이 필요합니다.")
+                elif content_type != "application/json" or not 0 < length <= 40_000:
+                    raise ValueError("영상 검토 정보가 올바르지 않습니다.")
+                if not setup_status("youtube_shorts")["ready"]:
+                    raise ValueError("먼저 유튜브 채널 연결 설정을 완료하세요.")
+                vault = _youtube_channel_vault()
+                channel = verified_upload_channel(vault)
+                signing_key = _LOCAL_CSRF_TOKEN.encode()
+                if not approve:
+                    fields = json.loads(_read_utf8_request_body(self.rfile, length))
+                    if not isinstance(fields, dict):
+                        raise ValueError("영상 검토 정보가 올바르지 않습니다.")
+                    respond({"ticket": sign_review(fields, channel, signing_key)})
+                    return
+
+                ticket_line = self.rfile.readline(min(length, 50_000))
+                if not ticket_line.endswith(b"\n"):
+                    raise ValueError("검토한 영상의 승인 정보가 필요합니다.")
+                review = verify_review(ticket_line[:-1].decode("ascii"), channel, signing_key)
+                client = YouTubeClient(
+                    client_id=os.environ["YOUTUBE_OAUTH_CLIENT_ID"].strip(),
+                    client_secret=os.environ["YOUTUBE_OAUTH_CLIENT_SECRET"].strip(),
+                    refresh_token=channel["refresh_token"],
+                )
+                video_id = upload_reviewed_video(self.rfile, length - len(ticket_line), review, client, vault.store)
+                respond({"video_id": video_id, "visibility": "private"})
+            except (UnicodeError, json.JSONDecodeError, OverflowError):
+                respond({"error": "영상 검토 정보가 올바르지 않습니다."}, 400)
+            except (YouTubeAPIError, DocumentStoreError, SocialOAuthError, OSError):
+                respond({"error": "작업 결과를 확인하지 못했습니다. 업로드를 눌렀다면 YouTube Studio에서 확인하세요."}, 503)
+            except ValueError as error:
+                respond({"error": str(error)}, 400)
+
         def _restore_preview_backup(self):
             def respond(payload, status):
                 self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
@@ -3624,8 +3782,9 @@ def create_handler():
                     return
                 if self.path == "/connections/disconnect":
                     platform = form.get("platform", [""])[0]
-                    _oauth_vault().disconnect(platform)
-                    self._redirect("/?disconnected=" + platform)
+                    vault = _youtube_channel_vault() if platform == "youtube_shorts" else _oauth_vault()
+                    vault.disconnect(platform)
+                    self._redirect("/youtube-shorts" if platform == "youtube_shorts" else "/?disconnected=" + platform)
                     return
                 if self.path == "/manual":
                     item = _manual_trend(form)
@@ -3853,6 +4012,8 @@ def create_handler():
                     if not supplied.isascii() or not hmac.compare_digest(supplied, fingerprint):
                         raise ValueError("초안이 갱신되었습니다. 최신 화면에서 내용을 검토한 뒤 승인하세요.")
                     platform = form.get("platform", [""])[0]
+                    if platform == "youtube_shorts":
+                        raise ValueError("유튜브 쇼츠 준비 화면에서 영상을 확인한 뒤 승인하세요.")
                     local_time = datetime.strptime(form.get("scheduled_at", [""])[0], "%Y-%m-%dT%H:%M")
                     scheduled_at = local_time.replace(tzinfo=KST)
                     content_id = "trend-" + fingerprint[:20]
