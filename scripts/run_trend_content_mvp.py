@@ -1967,6 +1967,106 @@ class _CSPNonceHTML(str):
         return instance
 
 
+def _youtube_shorts_page() -> _CSPNonceHTML:
+    platform = "youtube_shorts"
+    connections, storage_error = _read_oauth_connections()
+    setup = _oauth_setup_statuses(storage_error)[platform]
+    channel = connections.get(platform, {})
+    ready = _publishing_platform_readiness(
+        connections, media_available=True, public_media_ready=False,
+    )["youtube_shorts"]
+    if ready:
+        label = channel.get("account_name") or channel.get("account_id")
+        status = f"연결된 채널 · {escape(str(label))}"
+    elif channel:
+        status = "연결 정보가 있지만 업로드 권한을 다시 확인해야 합니다."
+    else:
+        status = "채널 연결 전"
+    connect = ""
+    if setup["ready"]:
+        connect = '<p><a href="/connections/oauth/youtube_shorts">Google에서 채널 연결하기</a></p>'
+    else:
+        missing = escape(", ".join(str(name) for name in setup["missing"]))
+        connect = f"<p>연결에 필요한 설정 <code>{missing}</code></p>"
+    redirect = escape(str(setup.get("redirect_uri") or ""))
+    redirect_hint = f"<p>Google에 등록할 콜백 주소 <code>{redirect}</code></p>" if redirect else ""
+    storage_notice = (
+        "<p>운영 서버의 연결 저장소는 임시입니다. 재시작 후에도 연결을 유지하려면 영속 저장소가 필요합니다.</p>"
+        if USING_EPHEMERAL_STORAGE else ""
+    )
+    nonce = secrets.token_urlsafe(18)
+    page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>탁자동 · 유튜브 쇼츠 준비</title>
+<style>
+*{{box-sizing:border-box}}body{{margin:0;background:#f3f5f9;color:#182235;font:16px/1.6 system-ui,sans-serif}}
+main{{max-width:720px;margin:auto;padding:20px 16px 40px}}section{{background:white;border:1px solid #dfe5ee;border-radius:14px;padding:18px;margin:14px 0}}
+h1,h2{{margin:0 0 12px}}h1{{font-size:26px}}h2{{font-size:19px}}a{{color:#2852ba}}
+label{{display:grid;gap:5px;margin:12px 0}}input,textarea,button{{font:inherit}}input,textarea{{width:100%;padding:8px;border:1px solid #9ba9bd;border-radius:7px}}
+button{{background:#3157c8;color:white;border:0;padding:9px 14px;border-radius:7px;cursor:pointer}}
+video{{display:block;max-width:100%;max-height:60vh;background:#111;margin:12px 0}}pre{{white-space:pre-wrap;font:inherit}}
+code,pre{{overflow-wrap:anywhere}}
+</style></head><body><main>
+<p><a href="/">블로그 원고로 돌아가기</a></p><h1>유튜브 쇼츠 준비</h1>
+<section><h2>채널 연결</h2><p>{status}</p>{connect}{redirect_hint}{storage_notice}</section>
+<section><h2>게시 전 미리보기</h2>
+<p>MP4와 게시 문구를 선택해 이 브라우저에서 확인하세요.</p>
+<label>쇼츠 영상 (MP4) <input id="shorts-file" type="file" accept=".mp4,video/mp4" required></label>
+<label>유튜브 제목 <input id="shorts-title" maxlength="100" required></label>
+<label>설명 <textarea id="shorts-description" maxlength="5000" rows="4"></textarea></label>
+<button id="shorts-review" type="button">미리보기</button>
+<p id="shorts-feedback" role="status"></p>
+</section>
+<section id="shorts-preview" hidden aria-labelledby="shorts-preview-heading">
+<h2 id="shorts-preview-heading" tabindex="-1">검토할 쇼츠</h2>
+<p>첫 업로드 공개 범위 · 비공개</p>
+<video id="shorts-video" controls playsinline preload="metadata"></video>
+<p id="shorts-reviewed-file"></p><h3 id="shorts-reviewed-title"></h3>
+<pre id="shorts-reviewed-description"></pre></section>
+</main><script nonce="{nonce}">
+const fileInput = document.getElementById("shorts-file");
+const title = document.getElementById("shorts-title");
+const description = document.getElementById("shorts-description");
+const feedback = document.getElementById("shorts-feedback");
+const video = document.getElementById("shorts-video");
+const preview = document.getElementById("shorts-preview");
+let objectUrl;
+function clearPreview() {{
+  preview.hidden = true;
+  video.removeAttribute("src");
+  video.load();
+  if (objectUrl) URL.revokeObjectURL(objectUrl);
+  objectUrl = undefined;
+  feedback.textContent = "";
+}}
+for (const field of [fileInput, title, description]) field.addEventListener("input", clearPreview);
+video.addEventListener("error", () => {{
+  if (objectUrl) feedback.textContent = "이 브라우저에서 영상을 재생하지 못했습니다. MP4 파일을 확인하세요.";
+}});
+document.getElementById("shorts-review").addEventListener("click", () => {{
+  clearPreview();
+  const file = fileInput.files[0];
+  if (!file || !file.name.toLowerCase().endsWith(".mp4") || !file.size) {{
+    feedback.textContent = "재생할 MP4 파일을 선택하세요.";
+    fileInput.focus();
+    return;
+  }}
+  if (!title.value.trim()) {{
+    feedback.textContent = "유튜브 제목을 입력하세요.";
+    title.focus();
+    return;
+  }}
+  document.getElementById("shorts-reviewed-file").textContent = file.name;
+  document.getElementById("shorts-reviewed-title").textContent = title.value.trim();
+  document.getElementById("shorts-reviewed-description").textContent = description.value;
+  objectUrl = URL.createObjectURL(file);
+  video.src = objectUrl;
+  preview.hidden = false;
+  document.getElementById("shorts-preview-heading").focus();
+}});
+</script></body></html>"""
+    return _CSPNonceHTML(page, nonce)
+
+
 def _page(
     report: dict | None, previews: list[dict], error: str = "",
     queue_snapshot: dict | None = None, connection_checks: dict | None = None,
@@ -2861,7 +2961,7 @@ def create_handler():
     class Handler(BaseHTTPRequestHandler):
         def _respond(
             self, body: str, status: int = 200, content_type: str = "text/html; charset=utf-8",
-            *, cookie: str | list[str] = "", attachment: str = "",
+            *, cookie: str | list[str] = "", attachment: str = "", local_video: bool = False,
         ):
             security_policy = "default-src 'none'; frame-ancestors 'none'"
             if content_type.lower().startswith("text/html"):
@@ -2873,6 +2973,8 @@ def create_handler():
                     "form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; "
                     "object-src 'none'; " + script_policy + "; style-src 'unsafe-inline'"
                 )
+                if local_video:
+                    security_policy += "; media-src blob:"
             encoded = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -3075,7 +3177,8 @@ def create_handler():
                     self._respond(facebook_page_selection_page(selection_id, choices), cookie=[clear_cookie, select_cookie])
                     return
                 _oauth_vault().save(platform, result["tokens"], result["profile"], scopes=str(result.get("scopes", "")))
-                self._redirect("/?connected=" + platform, cookie=clear_cookie)
+                destination = "/youtube-shorts" if platform == "youtube_shorts" else "/?connected=" + platform
+                self._redirect(destination, cookie=clear_cookie)
             except (SocialOAuthError, KeyError, TypeError, ValueError) as error:
                 safe_message = str(error) if isinstance(error, SocialOAuthError) else "SNS 연결 정보를 처리하지 못했습니다. 다시 연결하세요."
                 self._respond(build_callback_error_page(platform, safe_message), 400, cookie=clear_cookie)
@@ -3101,6 +3204,9 @@ def create_handler():
                 self._finish_oauth(request_path[len(callback_prefix):])
                 return
             if not self._require_auth():
+                return
+            if request_path == "/youtube-shorts":
+                self._respond(_youtube_shorts_page(), local_video=True)
                 return
             if request_path in {"/queue/diagnostics", "/queue/diagnostics.json"}:
                 backend = queue_backend(os.environ)

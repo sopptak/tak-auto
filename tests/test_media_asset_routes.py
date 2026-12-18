@@ -51,6 +51,28 @@ class MediaAssetRouteTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=2)
 
+    def test_youtube_review_is_authenticated_and_can_preview_local_video(self):
+        url = self.base_url + "/youtube-shorts"
+        with self.assertRaises(HTTPError) as unauthorized:
+            urlopen(url, timeout=5)
+        self.assertEqual(unauthorized.exception.code, 401)
+        unauthorized.exception.close()
+
+        request = Request(url, headers={"Authorization": self.auth})
+        with patch.object(app, "open_publishing_queue") as queue, patch.object(
+            app, "SocialOAuthClient",
+        ) as oauth:
+            with urlopen(request, timeout=5) as response:
+                html = response.read().decode("utf-8")
+                self.assertIn("media-src blob:", response.headers["Content-Security-Policy"])
+                self.assertIn("script-src 'nonce-", response.headers["Content-Security-Policy"])
+            queue.assert_not_called()
+            oauth.assert_not_called()
+        self.assertIn("유튜브 쇼츠 준비", html)
+        self.assertIn("첫 업로드 공개 범위 · 비공개", html)
+        self.assertIn('id="shorts-video" controls', html)
+        self.assertNotIn("/queue/approve", html)
+
     def test_draft_backup_preflight_checks_restore_without_starting_services(self):
         source = self.data_dir / "backup.json"
         original = '[{"keyword":"비공개 초안","blog":{}}]\n'.encode("utf-8")
