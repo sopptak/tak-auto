@@ -3351,10 +3351,10 @@ def create_handler():
             if request_path.startswith(callback_prefix):
                 self._finish_oauth(request_path[len(callback_prefix):])
                 return
-            if not self._require_auth():
-                return
             if request_path in POLICY_PAGES:
                 self._respond(policy_page(request_path))
+                return
+            if not self._require_auth():
                 return
             if request_path == "/shorts-distribution":
                 self._shorts_distribution_selection()
