@@ -26,7 +26,7 @@ class DistributionWebTests(TestCase):
             "instagram_reels": {"account_id": "ig", "granted_scopes":
                                 "instagram_business_basic instagram_business_content_publish"},
         })
-        self.store = patch.object(web, "_media_asset_store", return_value=Mock(get_asset=Mock(return_value=self.asset)))
+        self.store = patch.object(web, "_media_asset_store", return_value=Mock(get_asset=Mock(return_value=self.asset), list_assets=Mock(return_value=[])))
         self.store.start()
         self.addCleanup(self.store.stop)
 
@@ -99,3 +99,14 @@ class DistributionWebTests(TestCase):
             handler._handle_shorts_distribution(approve=False)
         send.assert_not_called()
         self.assertIn("선택한 플랫폼 승인 및 전송", handler._shorts_distribution_response.call_args.args[0])
+
+    def test_dashboard_has_blog_and_shorts_with_one_review_csrf_field(self):
+        html = web._page({}, [], distribution_configs=self.targets)
+        self.assertIn("탁자동 대시보드", html)
+        self.assertIn('id="blog-workspace"', html)
+        self.assertIn('id="shorts-workspace"', html)
+        self.assertIn('action="/perplexity/import"', html)
+        review = html.split('action="/shorts-distribution/review"', 1)[1].split("</form>", 1)[0]
+        self.assertEqual(review.count('name="_tak_csrf"'), 1)
+        self.assertIn("전송 전 검토", review)
+        self.assertNotIn("선택한 플랫폼 승인 및 전송", review)

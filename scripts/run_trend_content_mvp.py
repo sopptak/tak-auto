@@ -2209,6 +2209,7 @@ def _page(
     report: dict | None, previews: list[dict], error: str = "",
     queue_snapshot: dict | None = None, connection_checks: dict | None = None,
     import_values: dict | None = None, approval_archive: list[dict] | None = None,
+    distribution_configs: dict | None = None,
 ) -> _CSPNonceHTML:
     script_nonce = secrets.token_urlsafe(18)
     if approval_archive is None and queue_snapshot is not None:
@@ -2242,6 +2243,22 @@ def _page(
     oauth_connections, oauth_storage_error = _read_oauth_connections()
     oauth_setup = _oauth_setup_statuses(oauth_storage_error)
     media_assets = _list_media_assets()
+    dashboard_panel = dashboard_script = ""
+    if distribution_configs is not None:
+        from content_engine.shorts_distribution_page import controls_script, selection
+
+        picker = selection(media_assets, distribution_configs, _LOCAL_CSRF_TOKEN)
+        dashboard_panel = (
+            '<aside class="dashboard-shorts" id="shorts-workspace" aria-labelledby="dashboard-shorts-title">'
+            '<h2 id="dashboard-shorts-title">쇼츠 배포 검토</h2>'
+            '<nav class="dashboard-connections" aria-label="쇼츠 계정 연결">'
+            '<a href="/youtube-shorts">유튜브 연결</a>'
+            '<a href="/connections/oauth/threads">Threads</a>'
+            '<a href="/connections/oauth/instagram_reels">Instagram</a>'
+            '<a href="/connections/oauth/tiktok">TikTok</a></nav>'
+            f'<div data-shorts-workspace>{picker}</div></aside>'
+        )
+        dashboard_script = controls_script(script_nonce)
     media_key_ready = len(os.getenv("TAK_AUTO_MEDIA_SIGNING_KEY", "").strip()) >= 32
     public_media_ready = is_public_https_origin(os.getenv("TAK_AUTO_PUBLIC_URL", ""))
     asset_options = "".join(
@@ -2747,6 +2764,18 @@ a{{color:#3157c8}}.draft{{border-top:1px solid var(--line);padding:10px 0}}
 .free-mode .manual-entry{{display:none}}
 .free-only{{display:none}}.free-mode .free-only{{display:block}}
 .free-mode main{{max-width:700px;padding:20px 12px 36px}}
+body.has-dashboard main{{max-width:1240px}}
+.dashboard-columns{{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:18px;align-items:start}}
+.dashboard-blog,.dashboard-shorts{{min-width:0}}
+.dashboard-blog>h2,.dashboard-shorts>h2{{margin:0 0 8px;font-size:21px}}
+.dashboard-shorts{{margin:14px 0;padding:16px;background:white;border:1px solid var(--line);border-radius:14px}}
+.dashboard-shorts section,.dashboard-shorts fieldset{{border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0}}
+.dashboard-shorts h2{{margin-top:4px}}
+.dashboard-shorts small{{display:block;color:var(--muted)}}
+.dashboard-shorts video{{max-width:100%;max-height:45vh;background:#111}}
+.dashboard-connections,.dashboard-nav{{display:flex;flex-wrap:wrap;gap:10px}}
+.dashboard-nav a{{color:#fff}}
+@media(max-width:850px){{.dashboard-columns{{display:block}}.dashboard-shorts{{scroll-margin-top:12px}}}}
 .free-mode header{{padding:14px 16px}}
 .free-mode .free-only.draft-nav{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}}
 .free-mode nav.draft-nav{{padding:0;background:none;border:0;margin:12px 0}}
@@ -2776,11 +2805,12 @@ summary{{cursor:pointer}}
 table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}}.queue-form{{display:flex;flex-wrap:wrap;gap:12px;align-items:end}}label{{display:grid;gap:4px}}
 .connection-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px;margin-top:16px}}.connection-card{{border:1px solid var(--line);border-radius:12px;padding:14px;background:#fbfcfe}}.connection-heading{{display:flex;align-items:center;gap:9px;flex-wrap:wrap}}.connection-icon{{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;background:#e7edf8;color:#3157c8;font-weight:800}}.connection-login-icon{{position:relative;text-decoration:none;transition:transform .15s,box-shadow .15s}}.connection-login-icon:hover,.connection-login-icon:focus-visible{{transform:translateY(-1px);box-shadow:0 0 0 3px #dbe7ff;outline:none}}.connection-external-mark{{position:absolute;right:-4px;bottom:-4px;display:grid;place-items:center;width:13px;height:13px;border:1px solid white;border-radius:50%;background:#3157c8;color:white;font:10px/1 system-ui}}.connection-login-note{{font-size:13px;color:var(--muted);margin:8px 0 0}}.connection-state{{margin-left:auto;font-size:12px;font-weight:700}}.connection-account{{font-size:18px;font-weight:700;margin:10px 0 2px}}.connection-expiry{{font-size:13px;font-weight:700;color:#956500;margin:2px 0}}.connection-note{{font-size:13px;margin:8px 0 0}}.connection-missing{{font-size:12px;color:#9c3d39;overflow-wrap:anywhere}}.connection-verification-error{{font-size:12px;color:#b42318}}.connection-card form{{margin:8px 0}}.connection-button{{display:inline-block;padding:9px 13px;background:#3157c8;color:white;text-decoration:none;border-radius:9px;font-weight:700}}.connection-card details{{font-size:12px;overflow-wrap:anywhere}}.connection-card code{{overflow-wrap:anywhere}}.state-configured .connection-state,.state-verified .connection-state{{color:#16794b}}.state-expired .connection-state,.state-missing .connection-state,.state-verification_failed .connection-state{{color:#b42318}}.state-manual .connection-state,.state-attention .connection-state{{color:#956500}}
 @media(max-width:560px){{h1{{font-size:22px}}.grid{{display:block}}}}
-</style></head><body class="{'free-mode' if free_mode else ''}"><main>
-<header><h1>{'탁자동 · 블로그 원고' if free_mode else 'TAK AUTO · TREND CONTENT FACTORY'}</h1>
+</style></head><body class="{'free-mode' if free_mode else ''} {'has-dashboard' if dashboard_panel else ''}"><main>
+<header><h1>{'탁자동 대시보드' if dashboard_panel else ('탁자동 · 블로그 원고' if free_mode else 'TAK AUTO · TREND CONTENT FACTORY')}</h1>
 <p class="stage-two"><a href="/performance" style="color:#d4def0">📈 전체 콘텐츠 성과 대시보드</a> · <a href="/performance/insights" style="color:#d4def0">성과 인사이트</a></p>
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
+{('<nav class="dashboard-nav" aria-label="작업 바로가기"><a href="#blog-workspace">블로그 원고</a><a href="#shorts-workspace">쇼츠 배포 검토</a></nav><div class="dashboard-columns"><section class="dashboard-blog" id="blog-workspace" aria-label="블로그 원고"><h2>블로그 원고</h2>') if dashboard_panel else ''}
 <nav class="toolbar draft-nav free-only" aria-label="원고 작업">
 <a href="#scout-trends" data-step-link="source">1. 소재 찾기</a>
 <a href="#free-import" data-step-link="paste">2. 답변 붙여넣기</a>
@@ -2824,7 +2854,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {advanced_tools_html}
 {f'<details class="toolbar"><summary>승인 기록</summary>{legacy_approval_html}</details>' if legacy_approval_html else ''}
 <div class="stage-two"><p><a href="/queue/diagnostics">게시 대기열 상태 진단</a> · 저장된 승인 정보와 게시 이력을 읽기 전용으로 확인합니다.</p>\n{queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}</div>
-<footer>{POLICY_LINKS}</footer></main><script nonce="{script_nonce}">
+{("</section>" + dashboard_panel + "</div>") if dashboard_panel else ""}<footer>{POLICY_LINKS}</footer></main>{dashboard_script}<script nonce="{script_nonce}">
 const blogSteps = document.body.classList.contains("free-mode") ? [...document.querySelectorAll("[data-blog-step]")] : [];
 const stepLinks = document.querySelectorAll("[data-step-link]");
 const draftPicker = document.getElementById("draft-picker");
@@ -3090,7 +3120,8 @@ if (publishForm) {{
 </script></body></html>"""
     rendered_page = re.sub(
         r'(<form\b[^>]*\bmethod="post"[^>]*>)',
-        lambda match: match.group(0) + f'<input type="hidden" name="_tak_csrf" value="{_LOCAL_CSRF_TOKEN}">',
+        lambda match: match.group(0) if "/shorts-distribution/" in match.group(0) else
+        match.group(0) + f'<input type="hidden" name="_tak_csrf" value="{_LOCAL_CSRF_TOKEN}">',
         rendered_page, flags=re.IGNORECASE,
     )
     return _CSPNonceHTML(rendered_page, script_nonce)
@@ -3452,7 +3483,8 @@ def create_handler():
             if diagnostic["status"] == "blocked":
                 self._respond(queue_audit_page(diagnostic), 503)
                 return
-            self._respond(_page(report, previews, queue_snapshot=queue_snapshot))
+            self._respond(_page(report, previews, queue_snapshot=queue_snapshot,
+                                distribution_configs=self._shorts_distribution_configs()), local_video=True)
 
         def do_POST(self):
             try:

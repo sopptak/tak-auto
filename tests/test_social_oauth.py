@@ -461,3 +461,20 @@ class SocialOAuthTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TikTokOAuthResponseTests(unittest.TestCase):
+    def test_user_info_success_error_envelope_and_failure(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        from content_engine.social_oauth import _json_request
+
+        url = "https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name"
+        good = {"data": {"user": {"open_id": "tt-id", "display_name": "탁지점장"}}, "error": {"code": "ok"}}
+        bad = {"error": {"code": "scope_not_authorized"}}
+        opener = Mock()
+        opener.open.side_effect = [nullcontext(Mock(read=Mock(return_value=json.dumps(item).encode())))
+                                   for item in (good, bad)]
+        with patch("content_engine.social_oauth.build_opener", return_value=opener):
+            self.assertEqual(_json_request("GET", url), good)
+            with self.assertRaises(SocialOAuthError):
+                _json_request("GET", url)

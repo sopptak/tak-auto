@@ -384,7 +384,10 @@ def _json_request(method: str, url: str, *, fields: Mapping[str, object] | None 
         raise SocialOAuthError("플랫폼 인증 응답을 해석하지 못했습니다.") from None
     if not isinstance(result, dict):
         raise SocialOAuthError("플랫폼 인증 응답 형식이 올바르지 않습니다.")
-    if result.get("error") or result.get("error_description"):
+    error = result.get("error")
+    if parsed.hostname == "open.tiktokapis.com" and isinstance(error, dict) and error.get("code") == "ok":
+        error = None
+    if error or result.get("error_description"):
         raise SocialOAuthError("플랫폼에서 로그인을 거부했습니다. 앱 설정과 승인 권한을 확인하세요.")
     return result
 

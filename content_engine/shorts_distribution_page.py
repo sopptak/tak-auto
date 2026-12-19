@@ -8,8 +8,8 @@ from .operator_policies import POLICY_LINKS
 LABELS = {"youtube": "YouTube", "threads": "Threads", "instagram": "Instagram", "tiktok": "TikTok"}
 
 
-def page(body, *, nonce):
-    script = f'''<script nonce="{nonce}">
+def controls_script(nonce):
+    return f'''<script nonce="{nonce}">
 document.addEventListener("click", async (event) => {{
   if (event.target.id !== "register") return;
   const file = document.getElementById("mp4").files[0];
@@ -25,7 +25,7 @@ document.addEventListener("click", async (event) => {{
     const response = await fetch("/media/assets/upload", {{
       method: "POST", credentials: "same-origin",
       headers: {{"Content-Type": "video/mp4", "X-Asset-Filename": encodeURIComponent(file.name),
-                "X-TAK-CSRF": document.querySelector('input[name="_tak_csrf"]').value}},
+                "X-TAK-CSRF": event.target.closest("[data-shorts-workspace]").querySelector('input[name="_tak_csrf"]').value}},
       body: file
     }});
     const asset = await response.json();
@@ -55,9 +55,9 @@ document.addEventListener("submit", async (event) => {{
       body: JSON.stringify(payload)
     }});
     const parsed = new DOMParser().parseFromString(await response.text(), "text/html");
-    const main = parsed.querySelector("main");
+    const main = parsed.querySelector("[data-shorts-workspace]");
     if (!main) throw new Error("검토 화면을 다시 열어 주세요.");
-    document.querySelector("main").replaceWith(document.importNode(main, true));
+    form.closest("[data-shorts-workspace]").replaceWith(document.importNode(main, true));
   }} catch (error) {{
     let notice = form.querySelector("[role=alert]");
     if (!notice) {{
@@ -71,6 +71,8 @@ document.addEventListener("submit", async (event) => {{
   }}
 }});
 </script>'''
+
+def page(body, *, nonce):
     return f'''<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>쇼츠 배포 검토</title>
 <style>
@@ -82,7 +84,7 @@ input:not([type=checkbox]),select,textarea{{font:inherit;max-width:100%;padding:
 button{{font:inherit;background:#155c48;border:0;border-radius:7px;color:white;padding:10px 16px;cursor:pointer}}
 button:disabled{{opacity:.5}}video{{display:block;max-height:52vh;max-width:100%;background:#142621}}
 </style><main><a href="/youtube-shorts">유튜브 쇼츠로 돌아가기</a>
-<h1>쇼츠 배포 검토</h1>{body}<footer>{POLICY_LINKS}</footer></main>{script}</html>'''
+<h1>쇼츠 배포 검토</h1><div data-shorts-workspace>{body}</div><footer>{POLICY_LINKS}</footer></main>{controls_script(nonce)}</html>'''
 
 
 def selection(assets, configs, csrf, message=""):
