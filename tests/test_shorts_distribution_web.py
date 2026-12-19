@@ -1,0 +1,77 @@
+import io
+from email.message import Message
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+from urllib.parse import urlencode
+
+from content_engine.shorts_distribution import open_review, prepare_review, review_targets
+from scripts import run_trend_content_mvp as web
+
+
+class DistributionWebTests(TestCase):
+    def setUp(self):
+        self.scratch = TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        path = Path(self.scratch.name) / "registered.mp4"
+        path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\0" * 32)
+        self.asset = SimpleNamespace(path=path, filename="오늘의 뉴스.mp4", asset_id="test-asset")
+        self.targets = review_targets({
+            "youtube_shorts": {"account_id": "yt", "account_name": "Channel", "connected_at": "first",
+                               "granted_scopes": "https://www.googleapis.com/auth/youtube.upload"},
+            "tiktok": {"account_id": "tt", "granted_scopes": "video.upload"},
+            "threads": {"account_id": "th", "granted_scopes": "threads_content_publish"},
+            "instagram_reels": {"account_id": "ig", "granted_scopes":
+                                "instagram_business_basic instagram_business_content_publish"},
+        })
+        self.store = patch.object(web, "_media_asset_store", return_value=Mock(get_asset=Mock(return_value=self.asset)))
+        self.store.start()
+        self.addCleanup(self.store.stop)
+
+    def handler(self, **fields):
+        handler_class = web.create_handler()
+        h = handler_class.__new__(handler_class)
+        h.headers = Message()
+        h.headers["Content-Type"] = "application/x-www-form-urlencoded"
+        body = urlencode({"_tak_csrf": web._LOCAL_CSRF_TOKEN, **fields}, doseq=True).encode()
+        h.headers["Content-Length"] = str(len(body))
+        h.rfile = io.BytesIO(body)
+        h._validate_post_security = Mock(return_value=True)
+        h._shorts_distribution_configs = Mock(return_value=self.targets)
+        h._shorts_distribution_response = Mock()
+        h._shorts_distribution_selection = Mock()
+        return h
+
+    def test_review_of_four_accounts_has_no_send(self):
+        handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", target=list(self.targets))
+        with patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler._handle_shorts_distribution(approve=False)
+        send.assert_not_called()
+        html = handler._shorts_distribution_response.call_args.args[0]
+        for entry in ("YouTube", "Threads", "Instagram", "TikTok", "비공개", "초안", 'name="confirm"'):
+            self.assertIn(entry, html)
+
+    def test_approval_requires_confirmation_and_exact_original_video(self):
+        _, ticket = prepare_review(self.asset, ["youtube"], self.targets, "날짜 테스트 영상", "",
+                                   web._LOCAL_CSRF_TOKEN.encode())
+        with patch("content_engine.shorts_distribution.dispatch_review") as send:
+            self.handler(ticket=ticket)._handle_shorts_distribution(approve=True)
+            self.asset.path.write_bytes(b"modified")
+            self.handler(ticket=ticket, confirm="yes")._handle_shorts_distribution(approve=True)
+        send.assert_not_called()
+
+    def test_verified_approval_calls_one_dispatch_without_network(self):
+        _, ticket = prepare_review(self.asset, list(self.targets), self.targets, "제목", "", web._LOCAL_CSRF_TOKEN.encode())
+        with patch("content_engine.shorts_distribution.dispatch_review", return_value={}) as send:
+            with patch.object(web, "_youtube_channel_vault"):
+                self.handler(ticket=ticket, confirm="yes")._handle_shorts_distribution(approve=True)
+        send.assert_called_once()
+        self.assertEqual(set(send.call_args.args[0]["targets"]), set(self.targets))
+
+    def test_reconnected_account_requires_new_review(self):
+        _, ticket = prepare_review(self.asset, ["youtube"], self.targets, "제목", "", web._LOCAL_CSRF_TOKEN.encode())
+        self.targets["youtube"]["connected_at"] = "second"
+        with self.assertRaisesRegex(ValueError, "변경"):
+            open_review(ticket, web._LOCAL_CSRF_TOKEN.encode(), self.targets)

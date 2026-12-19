@@ -2025,7 +2025,7 @@ button:disabled{{opacity:.55;cursor:not-allowed}}input[type=checkbox]{{width:aut
 video{{display:block;max-width:100%;max-height:60vh;background:#111;margin:12px 0}}pre{{white-space:pre-wrap;font:inherit}}
 code,pre{{overflow-wrap:anywhere}}
 </style></head><body><main>
-<p><a href="/">블로그 원고로 돌아가기</a></p><h1>유튜브 쇼츠 준비</h1>
+<p><a href="/">블로그 원고로 돌아가기</a></p><h1>유튜브 쇼츠 준비</h1><p><a href="/shorts-distribution">한 영상으로 여러 플랫폼 검토</a></p>
 <section><h2>채널 연결</h2><p>{status}</p>{connect}{redirect_hint}{storage_notice}</section>
 <section><h2>게시 전 미리보기</h2>
 <p>뉴스 쇼츠는 같은 이름의 MP4와 TXT를 함께 선택하면 제목과 기사 출처를 불러옵니다.</p>
@@ -3111,7 +3111,7 @@ def create_handler():
                     "object-src 'none'; " + script_policy + "; style-src 'unsafe-inline'"
                 )
                 if local_video:
-                    security_policy += "; media-src blob:"
+                    security_policy += "; media-src 'self' blob:"
             encoded = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -3351,6 +3351,17 @@ def create_handler():
                 return
             if not self._require_auth():
                 return
+            if request_path == "/shorts-distribution":
+                self._shorts_distribution_selection()
+                return
+            if request_path.startswith("/shorts-distribution/media/"):
+                try:
+                    asset = _media_asset_store().get_asset(request_path.rsplit("/", 1)[-1])
+                except MediaAssetError:
+                    self._respond("검토 영상을 찾을 수 없습니다.", 404)
+                    return
+                self._send_media_asset(asset)
+                return
             if request_path == "/youtube-shorts":
                 self._respond(_youtube_shorts_page(), local_video=True)
                 return
@@ -3450,6 +3461,9 @@ def create_handler():
             # use their own asset-store path and do not hold this lock.
             global _AI_PROVIDER_ACTION_IN_FLIGHT
             request_path = urlparse(self.path).path
+            if request_path in {"/shorts-distribution/review", "/shorts-distribution/approve"}:
+                self._handle_shorts_distribution(request_path.endswith("/approve"))
+                return
             if request_path == "/internal/daily-news/upload":
                 self._handle_scheduled_news_upload()
                 return
@@ -3531,6 +3545,77 @@ def create_handler():
             self._prefetched_form_body = body
             token = parse_qs(body).get("_tak_csrf", [""])[0]
             return bool(token) and hmac.compare_digest(token.encode(), _LOCAL_CSRF_TOKEN.encode())
+        def _shorts_distribution_configs(self):
+            from content_engine.shorts_distribution import review_targets
+
+            connections, _ = _read_oauth_connections()
+            try:
+                youtube = _youtube_channel_vault().get("youtube_shorts")
+            except (SocialOAuthError, DocumentStoreError, ValueError):
+                youtube = None
+            if youtube and youtube.get("refresh_token"):
+                connections["youtube_shorts"] = youtube
+            return review_targets(connections)
+
+        def _shorts_distribution_response(self, body, *, upload=False, status=200):
+            from content_engine.shorts_distribution_page import page
+
+            nonce = secrets.token_urlsafe(18)
+            rendered = page(body, csrf=_LOCAL_CSRF_TOKEN, nonce=nonce, upload=upload)
+            self._respond(_CSPNonceHTML(rendered, nonce), status, local_video=True)
+
+        def _shorts_distribution_selection(self, message="", status=200):
+            from content_engine.shorts_distribution_page import selection
+
+            body = selection(_list_media_assets(), self._shorts_distribution_configs(), _LOCAL_CSRF_TOKEN, message)
+            self._shorts_distribution_response(body, upload=True, status=status)
+
+        def _handle_shorts_distribution(self, approve):
+            from shutil import copyfile
+            from content_engine.shorts_distribution import dispatch_review, open_review, prepare_review
+            from content_engine.shorts_distribution_page import confirmation, receipt
+            from scripts.review_and_send_short import digest
+
+            if not self._validate_post_security():
+                return
+            self.close_connection = True
+            if not hasattr(self, "_prefetched_form_body") and not self._valid_page_csrf_token():
+                self._respond("검토 화면을 다시 열어 주세요.", 403)
+                return
+            form = parse_qs(getattr(self, "_prefetched_form_body", ""))
+            if form.get("_tak_csrf") != [_LOCAL_CSRF_TOKEN]:
+                self._respond("검토 화면을 다시 열어 주세요.", 403)
+                return
+            configs = self._shorts_distribution_configs()
+
+            def field(name):
+                return form.get(name, [""])[0]
+
+            try:
+                if not approve:
+                    asset = _media_asset_store().get_asset(field("asset"))
+                    draft, ticket = prepare_review(
+                        asset, form.get("target", []), configs, field("title").strip(),
+                        field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(),
+                    )
+                    self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
+                    return
+                if form.get("confirm") != ["yes"]:
+                    raise ValueError("계정과 공개 범위를 확인하고 승인 체크박스를 선택하세요.")
+                draft = open_review(field("ticket"), _LOCAL_CSRF_TOKEN.encode(), configs)
+                asset = _media_asset_store().get_asset(draft["asset_id"])
+                with tempfile.TemporaryDirectory(prefix="tak-shorts-approved-") as directory:
+                    clip = Path(directory) / "approved.mp4"
+                    copyfile(asset.path, clip)
+                    if digest(clip) != draft["sha256"]:
+                        raise ValueError("검토 이후 영상이 변경됐습니다. 다시 검토하세요.")
+                    results = dispatch_review(draft, clip, _youtube_channel_vault().store)
+                self._shorts_distribution_response(receipt(results))
+            except (MediaAssetError, ValueError) as error:
+                self._shorts_distribution_selection(str(error), 400)
+            except (DocumentStoreError, SocialOAuthError, RuntimeError, OSError):
+                self._shorts_distribution_selection("전송 환경 또는 결과를 확인할 수 없습니다. 재전송 전 각 계정을 확인하세요.", 503)
+
         def _handle_scheduled_news_upload(self):
             from content_engine.scheduled_news_upload import authorize_workflow, upload_scheduled_news
 

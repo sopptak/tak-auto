@@ -1,0 +1,104 @@
+"""HTML views for reviewing and approving a single Short for several accounts."""
+from html import escape
+from urllib.parse import quote
+
+from scripts.review_and_send_short import MODES
+
+LABELS = {"youtube": "YouTube", "threads": "Threads", "instagram": "Instagram", "tiktok": "TikTok"}
+
+
+def page(body, *, csrf, nonce, upload=False):
+    script = f'''<script nonce="{nonce}">
+document.getElementById("register").addEventListener("click", async () => {{
+  const file = document.getElementById("mp4").files[0];
+  const result = document.getElementById("upload-status");
+  if (!file || !file.name.toLowerCase().endsWith(".mp4") || file.size > 100 * 1024 * 1024) {{
+    result.textContent = "100MB 이하 MP4를 선택하세요.";
+    return;
+  }}
+  const button = document.getElementById("register");
+  button.disabled = true;
+  result.textContent = "영상 등록 중…";
+  try {{
+    const response = await fetch("/media/assets/upload", {{
+      method: "POST", credentials: "same-origin",
+      headers: {{"Content-Type": "video/mp4", "X-Asset-Filename": encodeURIComponent(file.name),
+                "X-TAK-CSRF": document.querySelector('input[name="_tak_csrf"]').value}},
+      body: file
+    }});
+    const asset = await response.json();
+    if (!response.ok) throw new Error(asset.error || "영상 등록에 실패했습니다.");
+    const list = document.getElementById("asset");
+    list.add(new Option(asset.filename, asset.asset_id, true, true));
+    result.textContent = "등록 완료. 대상과 문구를 선택하세요.";
+  }} catch (error) {{
+    result.textContent = error.message;
+  }} finally {{
+    button.disabled = false;
+  }}
+}});
+</script>''' if upload else ""
+    return f'''<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>쇼츠 배포 검토</title>
+<style>
+:root{{font:16px/1.55 system-ui;color:#132521;background:#f4f7f5}}
+body{{margin:0}}main{{max-width:720px;margin:auto;padding:28px 20px 56px}}
+a{{color:#155c48}}section,fieldset{{background:#fff;border:1px solid #cbdad3;border-radius:12px;padding:16px;margin:16px 0}}
+h1{{font-size:1.8rem;margin:12px 0}}h2{{font-size:1.1rem}}label,small{{display:block;margin:8px 0}}
+input:not([type=checkbox]),select,textarea{{font:inherit;max-width:100%;padding:8px;box-sizing:border-box;width:100%}}
+button{{font:inherit;background:#155c48;border:0;border-radius:7px;color:white;padding:10px 16px;cursor:pointer}}
+button:disabled{{opacity:.5}}video{{display:block;max-height:52vh;max-width:100%;background:#142621}}
+</style><main><a href="/youtube-shorts">유튜브 쇼츠로 돌아가기</a>
+<h1>쇼츠 배포 검토</h1>{body}</main>{script}</html>'''
+
+
+def selection(assets, configs, csrf, message=""):
+    items = ['<option value="">등록된 MP4를 선택하세요</option>']
+    items.extend(f'<option value="{escape(asset.asset_id, quote=True)}">{escape(asset.filename)}</option>'
+                 for asset in assets)
+    checks = []
+    for key, label in LABELS.items():
+        if key in configs:
+            account = escape(configs[key]["name"])
+            checks.append(f'<label><input type="checkbox" name="target" value="{key}"> '
+                          f'<b>{label}</b> · {account}<small>{escape(MODES[key])}</small></label>')
+        else:
+            checks.append(f'<label><input type="checkbox" disabled> <b>{label}</b>'
+                          ' <small>계정 연결 또는 전송 권한 필요</small></label>')
+    notice = f'<p role="alert">{escape(message)}</p>' if message else ""
+    return f'''{notice}<section><h2>영상</h2>
+<label for="mp4">새 MP4 등록</label><input id="mp4" type="file" accept="video/mp4,.mp4">
+<button id="register" type="button">등록</button><p id="upload-status" role="status"></p></section>
+<form action="/shorts-distribution/review" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<label for="asset">등록된 영상</label><select id="asset" name="asset" required>{"".join(items)}</select>
+<label for="title">제목</label><input id="title" name="title" required maxlength="100">
+<label for="caption">공통 설명</label><textarea id="caption" name="caption" maxlength="2200" rows="4"></textarea>
+<fieldset><legend>전송 대상</legend>{"".join(checks)}</fieldset>
+<button type="submit">전송 전 검토</button></form>'''
+
+
+def confirmation(draft, ticket, csrf):
+    items = "".join(f'<li><b>{LABELS[key]}</b> · {escape(account["name"])}'
+                    f'<small>{escape(MODES[key])}</small></li>'
+                    for key, account in draft["accounts"].items())
+    url = f'/shorts-distribution/media/{quote(draft["asset_id"], safe="")}'
+    return f'''<section><h2>{escape(draft["title"])}</h2>
+<p>{escape(draft["filename"])}</p><video controls preload="metadata" src="{url}"></video>
+<p>{escape(draft["caption"]).replace(chr(10), "<br>")}</p><ul>{items}</ul></section>
+<form action="/shorts-distribution/approve" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
+<label><input type="checkbox" name="confirm" value="yes" required>
+영상과 대상 계정, 공개 범위를 확인했으며 표시된 작업을 승인합니다.</label>
+<button type="submit">선택한 플랫폼 승인 및 전송</button> <a href="/shorts-distribution">다시 선택</a>
+</form>'''
+
+
+def receipt(results):
+    labels = {"sent": "전송 완료", "already_sent": "기존 결과", "inbox_draft": "받은편지함 초안 전달",
+              "check_provider": "결과 미확정 · 재전송 전 계정 확인"}
+    items = "".join(f'<li><b>{LABELS[key]}</b> · {labels[row["state"]]}'
+                    + (f' · {escape(str(row["id"]))}' if row.get("id") else "") + "</li>"
+                    for key, row in results.items())
+    return f'<section><h2>플랫폼별 결과</h2><ul>{items}</ul></section><a href="/shorts-distribution">다른 영상 검토</a>'

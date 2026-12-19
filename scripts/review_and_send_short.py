@@ -79,12 +79,12 @@ def linked(platform, scope, expected_account):
     return row
 
 
-def destinations(manifest, clip, db):
+def destinations(manifest, clip, db, *, approved_web_review=False):
     targets = manifest["targets"]
     caption = manifest["caption"]
     calls = {}
     if META_TARGETS & targets.keys():
-        if os.getenv("TAK_AUTO_PUBLISHING_ENABLED") != "true":
+        if not approved_web_review and os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").lower() != "true":
             raise ValueError("Threads·Instagram 게시 스위치가 꺼져 있습니다.")
         store = MediaAssetStore(Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))),
                                 os.getenv("TAK_AUTO_MEDIA_SIGNING_KEY", ""), os.getenv("TAK_AUTO_PUBLIC_URL", ""))
