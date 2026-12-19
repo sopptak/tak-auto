@@ -35,3 +35,13 @@ class ScheduledNewsTests(TestCase):
                     self.assertFalse(service.authorize_workflow("Bearer token"))
                 claims.update(event_name="workflow_dispatch", ref="refs/heads/other")
                 self.assertFalse(service.authorize_workflow("Bearer token"))
+
+    def test_browser_and_scheduler_use_same_date_and_part_key(self):
+        from content_engine.youtube_shorts_workflow import daily_news_upload_key
+        utc = datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc)
+        standard = daily_news_upload_key("channel", "오늘의 1분뉴스 | 2026-12-21", now=utc)
+        manual = daily_news_upload_key("channel", "2026-12-21 오늘의 뉴스 1/1", now=utc)
+        self.assertEqual(standard, manual)
+        self.assertEqual(standard, "daily-news:channel:2026-12-21:1")
+        with self.assertRaises(ValueError):
+            daily_news_upload_key("channel", "2026-12-20 오늘의 뉴스 1/1", now=utc)

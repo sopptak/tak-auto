@@ -7,8 +7,10 @@ import hmac
 import json
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zoneinfo import ZoneInfo
 
 from .postgres_document_store import DocumentStoreError, PostgresDocumentStore
 from .social_oauth import OAuthTokenVault, SocialOAuthError
@@ -146,6 +148,19 @@ def verify_review(ticket: str, channel: dict, secret: bytes) -> dict:
         raise ValueError("미리보기가 만료됐거나 연결이 바뀌었습니다. 영상을 다시 검토하세요.") from None
 
 
+def daily_news_upload_key(channel_id, title, *, now=None):
+    zone = ZoneInfo("Asia/Seoul")
+    day = (now or datetime.now(zone)).astimezone(zone).date().isoformat()
+    new_title = re.fullmatch(r"오늘의 1분뉴스 \| (\d{4}-\d{2}-\d{2})(?: ([12])/[12])?", title)
+    old_title = re.fullmatch(r"(\d{4}-\d{2}-\d{2}) 오늘의 뉴스 ([12])/[12]", title)
+    match = new_title or old_title
+    if match is None:
+        return None
+    if match[1] != day:
+        raise ValueError("오늘의 뉴스 날짜가 현재 한국 날짜와 다릅니다.")
+    return f"daily-news:{channel_id}:{day}:{match[2] or '1'}"
+
+
 def upload_reviewed_video(stream, length: int, review: dict, client: YouTubeClient, store: YouTubeWorkflowStore) -> str:
     if length != review["size"]:
         raise ValueError("검토한 영상과 파일 크기가 다릅니다.")
@@ -169,7 +184,7 @@ def upload_reviewed_video(stream, length: int, review: dict, client: YouTubeClie
         if not hmac.compare_digest(digest.hexdigest(), review["digest"]):
             raise ValueError("검토한 영상과 전송된 영상이 다릅니다.")
         identity = hashlib.sha256((review["channel"] + ":" + review["digest"]).encode()).hexdigest()
-        key = "upload:" + identity
+        key = daily_news_upload_key(review["channel"], review["title"]) or "upload:" + identity
         existing = store.claim_upload(key)
         if existing is not None:
             if existing.get("status") == "uploaded":

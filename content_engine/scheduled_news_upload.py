@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import jwt
 
 from .youtube_publisher import YouTubeClient
-from .youtube_shorts_workflow import MAX_VIDEO_BYTES, shorts_description_with_blog, verified_upload_channel
+from .youtube_shorts_workflow import MAX_VIDEO_BYTES, daily_news_upload_key, shorts_description_with_blog, verified_upload_channel
 from scripts.run_daily_news_shorts import upload_one
 
 ISSUER = "https://token.actions.githubusercontent.com"
@@ -81,6 +81,7 @@ def upload_scheduled_news(stream, length, vault, client_id, client_secret, *, no
                     raise ValueError("Incomplete MP4.")
                 output.write(chunk)
                 remaining -= len(chunk)
-        key = f"daily-news:{profile.channel_id}:{day}:1"
-        result = upload_one(None, key, client, path, f"오늘의 1분뉴스 | {day}", description, shared_store=vault.store)
+        title = f"오늘의 1분뉴스 | {day}"
+        key = daily_news_upload_key(profile.channel_id, title, now=now)
+        result = upload_one(None, key, client, path, title, description, shared_store=vault.store)
     return {"date": day, **result}
