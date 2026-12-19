@@ -3450,6 +3450,9 @@ def create_handler():
             # use their own asset-store path and do not hold this lock.
             global _AI_PROVIDER_ACTION_IN_FLIGHT
             request_path = urlparse(self.path).path
+            if request_path == "/internal/daily-news/upload":
+                self._handle_scheduled_news_upload()
+                return
             if request_path in {"/youtube-shorts/review", "/youtube-shorts/approve"}:
                 self._handle_youtube_shorts(request_path == "/youtube-shorts/approve")
                 return
@@ -3528,6 +3531,32 @@ def create_handler():
             self._prefetched_form_body = body
             token = parse_qs(body).get("_tak_csrf", [""])[0]
             return bool(token) and hmac.compare_digest(token.encode(), _LOCAL_CSRF_TOKEN.encode())
+        def _handle_scheduled_news_upload(self):
+            from content_engine.scheduled_news_upload import authorize_workflow, upload_scheduled_news
+
+            def respond(payload, status):
+                self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
+
+            self.close_connection = True
+            if not authorize_workflow(self.headers.get("Authorization", "")):
+                respond({"error": "GitHub workflow authorization required."}, 403)
+                return
+            if self.headers.get("Content-Type") != "application/octet-stream":
+                respond({"error": "Expected binary news upload."}, 415)
+                return
+            try:
+                result = upload_scheduled_news(
+                    self.rfile, _request_body_content_length(self.headers), _youtube_channel_vault(),
+                    os.getenv("YOUTUBE_OAUTH_CLIENT_ID", ""), os.getenv("YOUTUBE_OAUTH_CLIENT_SECRET", ""),
+                )
+            except (ValueError, UnicodeError) as error:
+                respond({"error": str(error)}, 400)
+                return
+            except (YouTubeAPIError, DocumentStoreError, SocialOAuthError, OSError):
+                respond({"error": "Upload or privacy verification incomplete. Check YouTube Studio before retrying."}, 503)
+                return
+            respond(result, 200)
+
         def _handle_youtube_shorts(self, approve: bool):
             def respond(payload, status=200):
                 self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")

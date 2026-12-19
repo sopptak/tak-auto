@@ -143,6 +143,8 @@ def run(args):
     now = datetime.now(KST)
     if args.upload_private and args.not_before and now.date() < args.not_before:
         raise ValueError("예약 업로드 시작일 전입니다.")
+    if args.expected_date and now.date() != args.expected_date:
+        raise ValueError("수집 시작일과 요청한 한국 날짜가 다릅니다.")
     directory = args.output_dir.resolve() / now.date().isoformat()
     directory.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(args.output_dir.resolve() / "daily-shorts.sqlite3")) as db:
@@ -188,6 +190,7 @@ def main():
     parser.add_argument("--upload-private", action="store_true")
     parser.add_argument("--channel-id", help="Expected OAuth channel ID for a private upload.")
     parser.add_argument("--not-before", type=date.fromisoformat, help="Earliest upload day in Korea.")
+    parser.add_argument("--expected-date", type=date.fromisoformat)
     args = parser.parse_args()
     if args.upload_private and not args.channel_id:
         parser.error("--upload-private requires --channel-id")

@@ -59,7 +59,7 @@ def build_news_digest_storyboard(finalized: dict, *, today: date) -> dict:
     videos = []
     for number, group in enumerate(groups, 1):
         videos.append({
-            "part": number, "title": f"{today.isoformat()} 오늘의 뉴스 {number}/{len(groups)}",
+            "part": number, "title": f"오늘의 1분뉴스 | {today.isoformat()}" + (f" {number}/{len(groups)}" if len(groups) > 1 else ""),
             "opening": f"오늘 확인한 뉴스 {group[0]['number']}번부터 {group[-1]['number']}번까지 전해드립니다.",
             "stories": group,
             "closing": "자세한 내용과 최신 정보는 각 기사 원문에서 확인해 주세요.",

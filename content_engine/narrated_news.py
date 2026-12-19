@@ -101,8 +101,8 @@ def render_narrated_news(video, target, ffmpeg):
         draw = ImageDraw.Draw(image)
         mint = "#8AF3CF"
         small = _find_font(SANS_FONT_CANDIDATES, 26)
-        draw.text((56, 112), video["title"].split()[0], font=small, fill=mint)
-        draw.text((56, 176), "오늘의 뉴스", font=_find_font(SANS_FONT_CANDIDATES, 35), fill="white")
+        draw.text((56, 112), video["title"].split(" | ")[-1].split()[0], font=small, fill=mint)
+        draw.text((56, 176), "오늘의 1분뉴스", font=_find_font(SANS_FONT_CANDIDATES, 35), fill="white")
         for n in range(len(stories)):
             width = 545 // len(stories)
             draw.rectangle((56+n*width, 253, 50+(n+1)*width, 259), fill=mint if n <= index else "#45606F")
