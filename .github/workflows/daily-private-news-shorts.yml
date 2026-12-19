@@ -1,0 +1,48 @@
+name: Daily news Shorts (private)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7 0 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tak-auto-private-news-shorts
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: vars.TAK_AUTO_DAILY_NEWS_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAK_AUTO_DATA_DSN: ${{ secrets.TAK_AUTO_DATA_DSN }}
+      TAK_AUTO_OAUTH_ENCRYPTION_KEY: ${{ secrets.TAK_AUTO_OAUTH_ENCRYPTION_KEY }}
+      YOUTUBE_OAUTH_CLIENT_ID: ${{ secrets.YOUTUBE_OAUTH_CLIENT_ID }}
+      YOUTUBE_OAUTH_CLIENT_SECRET: ${{ secrets.YOUTUBE_OAUTH_CLIENT_SECRET }}
+      TAK_AUTO_NEWS_CHANNEL: ${{ vars.TAK_AUTO_NEWS_CHANNEL }}
+      TAK_AUTO_NEWS_START_DATE: ${{ vars.TAK_AUTO_NEWS_START_DATE }}
+      TAK_AUTO_NEWS_VOICE: ko-KR-InJoonNeural
+      TAK_AUTO_PUBLISHING_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install video dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+          python -m pip install -r requirements.txt edge-tts==7.4.0
+      - name: Generate and verify private Shorts
+        run: |
+          test -n "$TAK_AUTO_DATA_DSN"
+          test -n "$TAK_AUTO_OAUTH_ENCRYPTION_KEY"
+          test -n "$YOUTUBE_OAUTH_CLIENT_ID"
+          test -n "$YOUTUBE_OAUTH_CLIENT_SECRET"
+          test -n "$TAK_AUTO_NEWS_CHANNEL"
+          test -n "$TAK_AUTO_NEWS_START_DATE"
+          python scripts/run_daily_news_shorts.py --output-dir "$RUNNER_TEMP/tak-auto-news" \
+            --channel-id "$TAK_AUTO_NEWS_CHANNEL" --not-before "$TAK_AUTO_NEWS_START_DATE" --upload-private

@@ -42,3 +42,14 @@ class DailyShortsUploadTests(TestCase):
             self.upload()
         self.assertTrue(self.upload()["reused"])
         self.client.upload_short.assert_called_once()
+
+    def test_shared_upload_claim_is_reused_on_a_new_runner(self):
+        shared_store = Mock()
+        shared_store.claim_upload.side_effect = [None, {"status": "uploaded", "video_id": "example1234"}]
+        key = "daily-news:channel:2026-12-20:1"
+        for _ in range(2):
+            with sqlite3.connect(":memory:") as runner_db:
+                upload_one(runner_db, key, self.client, Path("part.mp4"), "title", "caption",
+                           shared_store=shared_store)
+        shared_store.complete_upload.assert_called_once_with(key, "example1234")
+        self.client.upload_short.assert_called_once()

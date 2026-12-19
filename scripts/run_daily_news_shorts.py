@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import itertools
 import json
 import os
@@ -95,27 +95,34 @@ def collect_brief(now, count):
     return {"date": now.date().isoformat(), "entries": entries}
 
 
-def upload_one(db, key, client, path, title, description):
-    with db:
-        claimed = db.execute("INSERT OR IGNORE INTO uploads(key) VALUES (?)", (key,)).rowcount
-        saved_id = db.execute("SELECT video_id FROM uploads WHERE key = ?", (key,)).fetchone()[0]
+def upload_one(db, key, client, path, title, description, *, shared_store=None):
+    if shared_store is None:
+        with db:
+            claimed = db.execute("INSERT OR IGNORE INTO uploads(key) VALUES (?)", (key,)).rowcount
+            saved_id = db.execute("SELECT video_id FROM uploads WHERE key = ?", (key,)).fetchone()[0]
+    else:
+        previous = shared_store.claim_upload(key)
+        claimed = previous is None
+        saved_id = previous.get("video_id") if previous else None
     if not claimed and not saved_id:
         raise ValueError("이 날짜의 업로드 결과가 불확실합니다. 중복을 막기 위해 YouTube Studio에서 먼저 확인하세요.")
     if claimed:
         result = client.upload_short(video_path=path, title=title, description=description, privacy_status="private")
         saved_id = result.video_id
-        with db:
-            db.execute("UPDATE uploads SET video_id = ? WHERE key = ?", (saved_id, key))
+        if shared_store is None:
+            with db:
+                db.execute("UPDATE uploads SET video_id = ? WHERE key = ?", (saved_id, key))
+        else:
+            shared_store.complete_upload(key, saved_id)
     status = client.get_video_status(saved_id)
     if not status.found or status.privacy_status != "private" or status.upload_status in {"failed", "rejected", "deleted"}:
         raise ValueError(f"YouTube Studio에서 비공개 업로드 상태를 확인하세요: {saved_id}")
     return {"video_id": saved_id, "visibility": status.privacy_status, "reused": not bool(claimed)}
 
-
 def upload_client():
     dsn = os.getenv("TAK_AUTO_DATA_DSN") or os.getenv("TAK_AUTO_QUEUE_DSN")
     if not dsn:
-        return YouTubeClient.from_environment()
+        return YouTubeClient.from_environment(), None
     store = YouTubeWorkflowStore(
         dsn, ssl_root_cert=os.getenv("TAK_AUTO_DATA_SSL_ROOT_CERT") or
         os.getenv("TAK_AUTO_QUEUE_SSL_ROOT_CERT") or "system",
@@ -125,15 +132,17 @@ def upload_client():
         client_id=os.getenv("YOUTUBE_OAUTH_CLIENT_ID", "").strip(),
         client_secret=os.getenv("YOUTUBE_OAUTH_CLIENT_SECRET", "").strip(),
         refresh_token=channel["refresh_token"],
-    )
+    ), store
 
 
 def run(args):
-    client = upload_client() if args.upload_private else None
+    client, shared_store = upload_client() if args.upload_private else (None, None)
     account = client.get_channel_profile() if client else None
     if account and account.channel_id != args.channel_id:
         raise ValueError("연결된 유튜브 채널 ID가 요청한 채널과 다릅니다.")
     now = datetime.now(KST)
+    if args.upload_private and args.not_before and now.date() < args.not_before:
+        raise ValueError("예약 업로드 시작일 전입니다.")
     directory = args.output_dir.resolve() / now.date().isoformat()
     directory.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(args.output_dir.resolve() / "daily-shorts.sqlite3")) as db:
@@ -160,8 +169,9 @@ def run(args):
             title, _, details = video.with_suffix(".txt").read_text(encoding="utf-8").partition("\n")
             info = {"part": part, "path": str(video)}
             if account:
-                key = f"{account.channel_id}:{day}:{part}"
-                info.update(upload_one(db, key, client, video, title, shorts_description_with_blog(details)))
+                key = f"daily-news:{account.channel_id}:{day}:{part}"
+                info.update(upload_one(db, key, client, video, title, shorts_description_with_blog(details),
+                                       shared_store=shared_store))
             results.append(info)
         return {"date": day, "articles": len(brief["entries"]), "videos": results}
 
@@ -177,6 +187,7 @@ def main():
     parser.add_argument("--silent", action="store_true", help="Render without Windows Korean narration.")
     parser.add_argument("--upload-private", action="store_true")
     parser.add_argument("--channel-id", help="Expected OAuth channel ID for a private upload.")
+    parser.add_argument("--not-before", type=date.fromisoformat, help="Earliest upload day in Korea.")
     args = parser.parse_args()
     if args.upload_private and not args.channel_id:
         parser.error("--upload-private requires --channel-id")
