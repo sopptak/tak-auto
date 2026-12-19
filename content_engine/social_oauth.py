@@ -428,7 +428,7 @@ class SocialOAuthClient:
             delimiter = "," if platform in {"tiktok", "instagram_reels", "facebook", "threads"} else " "
             scopes = provider.scopes
             if platform == "tiktok" and os.getenv("TAK_AUTO_TIKTOK_DRAFT_OAUTH") == "true":
-                scopes = tuple("video.upload" if scope == "video.publish" else scope for scope in scopes)
+                scopes = ("user.info.basic", "video.upload")
             params["scope"] = delimiter.join(scopes)
         if platform == "youtube_shorts":
             params.update({"access_type": "offline", "include_granted_scopes": "true", "prompt": "consent",
