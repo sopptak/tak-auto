@@ -1,7 +1,9 @@
 """Compose a Korean narrated vertical news bulletin using the local Windows voice."""
 from pathlib import Path
+import os
 import subprocess
 import wave
+from xml.sax.saxutils import escape
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw
@@ -20,9 +22,9 @@ try {
     } | Select-Object -First 1
     if (-not $voice) { throw 'Install a Korean Windows speech voice.' }
     $speech.SelectVoice($voice.VoiceInfo.Name)
-    $speech.Rate = 1
+    $speech.Rate = 0
     $speech.SetOutputToWaveFile((Join-Path $PWD 'voice.wav'))
-    $speech.Speak([IO.File]::ReadAllText((Join-Path $PWD 'voice.txt')))
+    $speech.SpeakSsml([IO.File]::ReadAllText((Join-Path $PWD 'voice.ssml')))
 } finally { $speech.Dispose() }
 """
 
@@ -46,6 +48,24 @@ def text_block(draw, text, y, height, size, fonts, color):
     raise ShortsRenderError("뉴스 자막이 화면보다 깁니다. 요약을 줄여 주세요.")
 
 
+def spoken_korean(text):
+    words = {
+        "㎝": " 센티미터", "㎞": " 킬로미터", "℃": " 도", "%": " 퍼센트",
+        "AI": "에이아이", "ETF": "이티에프", "HBM": "에이치비엠", "GDP": "지디피",
+        "…": ". ", "→": "에서 ", "·": ", ",
+    }
+    for written, spoken in words.items():
+        text = text.replace(written, spoken)
+    text = text.strip().rstrip(".?!")
+    for original, replacement in (("하겠다", "할 것으로 보입니다"), ("내리겠다", "내릴 것으로 보입니다"),
+                                  ("되겠다", "될 것으로 보입니다")):
+        if text.endswith(original):
+            if original != "다":
+                text = text[:-len(original)] + replacement
+            break
+    return text + "."
+
+
 def render_narrated_news(video, target, ffmpeg):
     directory = target.parent.resolve()
     stories = video["stories"]
@@ -53,9 +73,28 @@ def render_narrated_news(video, target, ffmpeg):
     for index, story in enumerate(stories):
         scene = directory / f"scene-{video['part']}-{index}"
         scene.mkdir()
-        voice_text = story["headline"].rstrip(".?!") + ". " + story["narration_draft"]
-        (scene / "voice.txt").write_text(voice_text, encoding="utf-8")
-        run_command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", VOICE_COMMAND], scene)
+        headline = spoken_korean(story["headline"])
+        summary = spoken_korean(story["narration_draft"])
+        neural_voice = os.getenv("TAK_AUTO_NEWS_VOICE", "").strip()
+        if neural_voice:
+            if not neural_voice.startswith("ko-KR-"):
+                raise ShortsRenderError("뉴스 내레이션은 한국어 음성을 지정하세요.")
+            try:
+                from edge_tts import Communicate
+                intro = "오늘의 주요 뉴스입니다. " if index == 0 else ""
+                Communicate(f"{intro}{headline} {summary}", neural_voice, rate="-3%").save_sync(str(scene / "voice.mp3"))
+            except Exception as error:
+                raise ShortsRenderError(f"한국어 신경망 음성 생성 실패: {type(error).__name__}") from error
+            run_command([ffmpeg, "-v", "error", "-i", "voice.mp3", "voice.wav"], scene)
+        else:
+            introduction = '오늘의 주요 뉴스입니다. <break time="420ms"/>' if index == 0 else ""
+            voice = (
+                '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="ko-KR">'
+                f'{introduction}<s>{escape(headline)}</s><break time="300ms"/>'
+                f'<s>{escape(summary)}</s></speak>'
+            )
+            (scene / "voice.ssml").write_text(voice, encoding="utf-8")
+            run_command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", VOICE_COMMAND], scene)
         with wave.open(str(scene / "voice.wav"), "rb") as audio:
             duration = audio.getnframes() / audio.getframerate() + 0.45
         image = Image.new("RGB", (720, 1280), "#0C2635")
@@ -73,7 +112,7 @@ def render_narrated_news(video, target, ffmpeg):
         draw.text((56, 1090), urlsplit(story["source_url"]).hostname, font=small, fill="#345665")
         image.save(scene / "card.png")
         run_command([ffmpeg, "-v", "error", "-loop", "1", "-framerate", "24", "-i", "card.png",
-                     "-i", "voice.wav", "-af", "apad", "-t", f"{duration:.3f}", "-c:v", "libx264",
+                     "-i", "voice.wav", "-af", "highpass=f=75,loudnorm=I=-16:TP=-2:LRA=9,apad", "-t", f"{duration:.3f}", "-c:v", "libx264",
                      "-tune", "stillimage", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                      "-c:a", "aac", "-ar", "44100", "clip.mp4"], scene)
         clips.append(f"file '{scene.name}/clip.mp4'")

@@ -43,6 +43,7 @@ def collect_brief(now, count):
     batches = []
     used_urls = set()
     used_topics = []
+    weather_selected = False
     for name, url in FEEDS:
         try:
             batches.append(parse_rss_items(fetch_rss(url, timeout=12), name, "news"))
@@ -79,6 +80,10 @@ def collect_brief(now, count):
                 canonical = source._replace(fragment="").geturl()
                 if canonical in used_urls:
                     continue
+            weather = bool(re.search(r"흐리|흐리고|날씨|많은 눈|비 또는 눈|눈 날림", title + " " + summary))
+            if weather and weather_selected:
+                continue
+            weather_selected |= weather
             used_urls.add(canonical)
             used_topics.append(topic)
             entries.append({"title": title, "summary": summary, "source_url": canonical,
@@ -162,7 +167,10 @@ def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Set TAK_AUTO_NEWS_VOICE=ko-KR-InJoonNeural with edge-tts 7.4.0 installed for online Korean narration.",
+    )
     parser.add_argument("--output-dir", type=Path, required=True, help="Keep this directory across runs for deduplication.")
     parser.add_argument("--count", type=int, choices=range(5, 11), default=5)
     parser.add_argument("--ffmpeg", default="ffmpeg")
