@@ -85,3 +85,17 @@ class DistributionWebTests(TestCase):
         self.assertEqual(store.get_asset(asset.asset_id).path.read_bytes(), payload)
         with self.assertRaises(MediaAssetError):
             store.signed_url(asset.asset_id)
+
+    def test_json_form_review_matches_authenticated_browser(self):
+        import json
+
+        handler = self.handler()
+        handler.headers.replace_header("Content-Type", "application/json")
+        handler.headers["X-TAK-CSRF"] = web._LOCAL_CSRF_TOKEN
+        body = json.dumps({"asset": ["test-asset"], "title": ["오늘의 1분뉴스"], "target": ["youtube"]}).encode()
+        handler.headers.replace_header("Content-Length", str(len(body)))
+        handler.rfile = io.BytesIO(body)
+        with patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler._handle_shorts_distribution(approve=False)
+        send.assert_not_called()
+        self.assertIn("선택한 플랫폼 승인 및 전송", handler._shorts_distribution_response.call_args.args[0])

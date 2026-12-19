@@ -3558,18 +3558,18 @@ def create_handler():
                 connections["youtube_shorts"] = youtube
             return review_targets(connections)
 
-        def _shorts_distribution_response(self, body, *, upload=False, status=200):
+        def _shorts_distribution_response(self, body, *, status=200):
             from content_engine.shorts_distribution_page import page
 
             nonce = secrets.token_urlsafe(18)
-            rendered = page(body, csrf=_LOCAL_CSRF_TOKEN, nonce=nonce, upload=upload)
+            rendered = page(body, nonce=nonce)
             self._respond(_CSPNonceHTML(rendered, nonce), status, local_video=True)
 
         def _shorts_distribution_selection(self, message="", status=200):
             from content_engine.shorts_distribution_page import selection
 
             body = selection(_list_media_assets(), self._shorts_distribution_configs(), _LOCAL_CSRF_TOKEN, message)
-            self._shorts_distribution_response(body, upload=True, status=status)
+            self._shorts_distribution_response(body, status=status)
 
         def _handle_shorts_distribution(self, approve):
             from shutil import copyfile
@@ -3580,13 +3580,32 @@ def create_handler():
             if not self._validate_post_security():
                 return
             self.close_connection = True
-            if not hasattr(self, "_prefetched_form_body") and not self._valid_page_csrf_token():
-                self._respond("검토 화면을 다시 열어 주세요.", 403)
-                return
-            form = parse_qs(getattr(self, "_prefetched_form_body", ""))
-            if form.get("_tak_csrf") != [_LOCAL_CSRF_TOKEN]:
-                self._respond("검토 화면을 다시 열어 주세요.", 403)
-                return
+            content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if content_type == "application/json":
+                if not hmac.compare_digest(self.headers.get("X-TAK-CSRF", "").encode(), _LOCAL_CSRF_TOKEN.encode()):
+                    self._respond("검토 화면을 다시 열어 주세요.", 403)
+                    return
+                try:
+                    length = _request_body_content_length(self.headers)
+                    if not 0 < length <= 32_000:
+                        raise ValueError
+                    form = json.loads(_read_utf8_request_body(self.rfile, length))
+                    if not isinstance(form, dict) or any(
+                        not isinstance(values, list) or any(not isinstance(value, str) for value in values)
+                        for values in form.values()
+                    ):
+                        raise ValueError
+                except (ValueError, OverflowError):
+                    self._shorts_distribution_selection("검토 요청을 읽을 수 없습니다.", 400)
+                    return
+            else:
+                if not hasattr(self, "_prefetched_form_body") and not self._valid_page_csrf_token():
+                    self._respond("검토 화면을 다시 열어 주세요.", 403)
+                    return
+                form = parse_qs(getattr(self, "_prefetched_form_body", ""))
+                if form.get("_tak_csrf") != [_LOCAL_CSRF_TOKEN]:
+                    self._respond("검토 화면을 다시 열어 주세요.", 403)
+                    return
             configs = self._shorts_distribution_configs()
 
             def field(name):

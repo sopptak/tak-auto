@@ -7,9 +7,10 @@ from scripts.review_and_send_short import MODES
 LABELS = {"youtube": "YouTube", "threads": "Threads", "instagram": "Instagram", "tiktok": "TikTok"}
 
 
-def page(body, *, csrf, nonce, upload=False):
+def page(body, *, nonce):
     script = f'''<script nonce="{nonce}">
-document.getElementById("register").addEventListener("click", async () => {{
+document.addEventListener("click", async (event) => {{
+  if (event.target.id !== "register") return;
   const file = document.getElementById("mp4").files[0];
   const result = document.getElementById("upload-status");
   if (!file || !file.name.toLowerCase().endsWith(".mp4") || file.size > 100 * 1024 * 1024) {{
@@ -37,7 +38,38 @@ document.getElementById("register").addEventListener("click", async () => {{
     button.disabled = false;
   }}
 }});
-</script>''' if upload else ""
+document.addEventListener("submit", async (event) => {{
+  const form = event.target;
+  if (!["/shorts-distribution/review", "/shorts-distribution/approve"].includes(form.getAttribute("action"))) return;
+  event.preventDefault();
+  const data = new FormData(form);
+  const payload = {{}};
+  for (const key of new Set(data.keys())) payload[key] = data.getAll(key);
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {{
+    const response = await fetch(form.getAttribute("action"), {{
+      method: "POST", credentials: "same-origin",
+      headers: {{"Content-Type": "application/json", "X-TAK-CSRF": data.get("_tak_csrf")}},
+      body: JSON.stringify(payload)
+    }});
+    const parsed = new DOMParser().parseFromString(await response.text(), "text/html");
+    const main = parsed.querySelector("main");
+    if (!main) throw new Error("검토 화면을 다시 열어 주세요.");
+    document.querySelector("main").replaceWith(document.importNode(main, true));
+  }} catch (error) {{
+    let notice = form.querySelector("[role=alert]");
+    if (!notice) {{
+      notice = document.createElement("p");
+      notice.setAttribute("role", "alert");
+      form.append(notice);
+    }}
+    notice.textContent = error.message;
+  }} finally {{
+    button.disabled = false;
+  }}
+}});
+</script>'''
     return f'''<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>쇼츠 배포 검토</title>
 <style>
