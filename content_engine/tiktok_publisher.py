@@ -194,6 +194,41 @@ class TikTokClient:
         if offset != size:
             raise ValueError("TikTok 영상 전송 길이가 원본 파일 크기와 일치하지 않습니다.")
 
+    def send_video_draft(self, video_path: Path | str, *, poll_attempts: int = 12) -> str:
+        """Send an MP4 to the TikTok inbox for the account owner to review and post."""
+        path = Path(video_path)
+        if not path.is_file() or path.suffix.lower() != ".mp4" or not 1 <= poll_attempts <= 30:
+            raise ValueError("TikTok 초안에는 MP4와 1~30회의 상태 확인 횟수가 필요합니다.")
+        size = path.stat().st_size
+        if not 0 < size <= MAX_VIDEO_BYTES:
+            raise ValueError("TikTok 초안 영상은 100MB 이하여야 합니다.")
+        count = ceil(size / MAX_CHUNK_BYTES)
+        chunk_size = size // count
+        response = self.json_transport(
+            "POST", self._api("/v2/post/publish/inbox/video/init/"),
+            access_token=self.access_token, timeout_seconds=self.timeout_seconds,
+            body={"source_info": {"source": "FILE_UPLOAD", "video_size": size,
+                                  "chunk_size": chunk_size, "total_chunk_count": count}},
+        )
+        data = response.get("data")
+        if not isinstance(data, dict) or not data.get("publish_id") or not data.get("upload_url"):
+            raise TikTokAPIError("TikTok 초안 업로드 ID 또는 주소를 확인할 수 없습니다.")
+        publish_id = str(data["publish_id"])
+        self._upload_file(path, str(data["upload_url"]))
+        for attempt in range(poll_attempts):
+            response = self.json_transport(
+                "POST", self._api("/v2/post/publish/status/fetch/"),
+                access_token=self.access_token, timeout_seconds=self.timeout_seconds, body={"publish_id": publish_id},
+            )
+            status = (response.get("data") or {}).get("status")
+            if status == "SEND_TO_USER_INBOX":
+                return publish_id
+            if status != "PROCESSING_UPLOAD":
+                raise TikTokAPIError(f"TikTok 초안 전송 결과 확인 필요. 접수 ID: {publish_id}")
+            if attempt + 1 < poll_attempts:
+                self.sleep(5)
+        raise TikTokAPIError(f"TikTok 받은편지함 전달 확인 시간 초과. 접수 ID: {publish_id}")
+
     def publish_video(self, *, video_path: Path | str, title: str, privacy_level: str,
                       disable_comment: bool = False, disable_duet: bool = False,
                       disable_stitch: bool = False, is_aigc: bool = False,
@@ -224,7 +259,7 @@ class TikTokClient:
 
         # TikTok allows up to 64MB chunks; keep each chunk within that limit.
         chunk_count = 1 if size <= MAX_CHUNK_BYTES else ceil(size / MAX_CHUNK_BYTES)
-        chunk_size = size if chunk_count == 1 else ceil(size / chunk_count)
+        chunk_size = size // chunk_count
         initialized = self.json_transport(
             "POST", self._api("/v2/post/publish/video/init/"),
             access_token=self.access_token,

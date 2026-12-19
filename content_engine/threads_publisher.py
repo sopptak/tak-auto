@@ -6,9 +6,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 import os
+import time
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -164,6 +165,39 @@ class ThreadsClient:
         if not isinstance(thread_id, str) or not thread_id.strip():
             raise ThreadsAPIError("Threads 게시 응답에 유효한 게시물 id가 없습니다.")
         return ThreadsPublishResult(id=thread_id.strip())
+
+    def publish_video(self, *, video_url: str, caption: str, poll_attempts: int = 12,
+                      sleep: Callable[[float], None] = time.sleep) -> ThreadsPublishResult:
+        """Create a video container, wait for processing, then publish it."""
+        address = urlsplit(video_url)
+        if address.scheme != "https" or not address.hostname or address.username or address.password:
+            raise ValueError("Threads 영상은 Meta가 접근할 수 있는 HTTPS 주소가 필요합니다.")
+        if len(caption) > 500 or not 1 <= poll_attempts <= 30:
+            raise ValueError("Threads 설명은 500자 이하, 처리 확인은 1~30회여야 합니다.")
+        headers = self._headers()
+        created = self.transport("POST", f"{self.api_base}/me/threads", headers,
+                                 {"media_type": "VIDEO", "video_url": video_url, "text": caption},
+                                 self.timeout_seconds)
+        container_id = str(created.get("id") or "")
+        if not container_id.isascii() or not container_id.isdigit():
+            raise ThreadsAPIError("Threads 영상 컨테이너 ID를 확인할 수 없습니다.")
+        for attempt in range(poll_attempts):
+            state = self.transport("GET", f"{self.api_base}/{container_id}?fields=status",
+                                   headers, None, self.timeout_seconds).get("status")
+            if state == "FINISHED":
+                break
+            if state != "IN_PROGRESS":
+                raise ThreadsAPIError("Threads 영상 처리가 실패했거나 상태가 불확실합니다.")
+            if attempt + 1 < poll_attempts:
+                sleep(5)
+        else:
+            raise ThreadsAPIError("Threads 영상 처리가 완료되지 않았습니다.")
+        published = self.transport("POST", f"{self.api_base}/me/threads_publish", headers,
+                                   {"creation_id": container_id}, self.timeout_seconds)
+        post_id = str(published.get("id") or "").strip()
+        if not post_id:
+            raise ThreadsAPIError("Threads가 게시물 ID를 반환하지 않았습니다.")
+        return ThreadsPublishResult(post_id)
 
     def get_media_insights(
         self, media_id: str, metrics: Sequence[str] = DEFAULT_INSIGHTS_METRICS
