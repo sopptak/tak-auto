@@ -2774,7 +2774,7 @@ body.has-dashboard main{{max-width:1240px}}
 .dashboard-shorts small{{display:block;color:var(--muted)}}
 .dashboard-shorts video{{max-width:100%;max-height:45vh;background:#111}}
 .dashboard-connections,.dashboard-nav{{display:flex;flex-wrap:wrap;gap:10px}}
-.dashboard-nav a{{color:#fff}}
+.dashboard-nav{{margin:12px 0}}.dashboard-nav a{{padding:6px 12px;border:1px solid var(--line);border-radius:9px;background:white;color:#24468f;font-weight:700;text-decoration:none}}
 @media(max-width:850px){{.dashboard-columns{{display:block}}.dashboard-shorts{{scroll-margin-top:12px}}}}
 .free-mode header{{padding:14px 16px}}
 .free-mode .free-only.draft-nav{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}}
