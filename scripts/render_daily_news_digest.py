@@ -24,7 +24,7 @@ from content_engine.news_digest_shorts import (
 from content_engine.shorts_renderer import ShortsRenderError, render_shorts_video
 
 
-def render_brief(input_path: Path, output_dir: Path, *, ffmpeg_path: str = "ffmpeg") -> list[Path]:
+def render_brief(input_path: Path, output_dir: Path, *, ffmpeg_path: str = "ffmpeg", narrated: bool = False) -> list[Path]:
     finalized = json.loads(input_path.read_text(encoding="utf-8"))
     today = datetime.now(ZoneInfo("Asia/Seoul")).date()
     plan = build_news_digest_storyboard(finalized, today=today)
@@ -44,11 +44,15 @@ def render_brief(input_path: Path, output_dir: Path, *, ffmpeg_path: str = "ffmp
         for video, (video_target, caption_target) in zip(plan["videos"], targets):
             script = video_to_shorts_script(video)
             staged_video = temporary_dir / video_target.name
-            render_shorts_video(script, staged_video, ffmpeg_path=ffmpeg_path, card_duration_seconds=10)
+            if narrated:
+                from content_engine.narrated_news import render_narrated_news
+                render_narrated_news(video, staged_video, ffmpeg_path)
+            else:
+                render_shorts_video(script, staged_video, ffmpeg_path=ffmpeg_path, card_duration_seconds=10)
             caption = video["title"] + "\n\n" + "\n\n".join(
                 f"{story['number']}. {story['headline']}\n{story['narration_draft']}\n원문: {story['source_url']}\n발행일: {story['published']}"
                 for story in video["stories"]
-            ) + "\n\n영상은 음성 없는 카드 미리보기입니다. 원문과 최신 정보를 게시 직전에 다시 확인하세요.\n"
+            ) + "\n"
             (temporary_dir / caption_target.name).write_text(caption, encoding="utf-8")
         for video_target, caption_target in targets:
             (temporary_dir / video_target.name).replace(video_target)
@@ -61,14 +65,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", type=Path, required=True, help="오늘의 확정 뉴스 JSON")
     parser.add_argument("--output-dir", type=Path, required=True, help="MP4와 출처 설명문 저장 폴더")
     parser.add_argument("--ffmpeg", default="ffmpeg", help="로컬 ffmpeg 실행 파일")
+    parser.add_argument("--narrated", action="store_true", help="Windows 한국어 음성으로 뉴스 브리핑 제작")
     args = parser.parse_args(argv)
     try:
-        outputs = render_brief(args.input, args.output_dir, ffmpeg_path=args.ffmpeg)
+        outputs = render_brief(args.input, args.output_dir, ffmpeg_path=args.ffmpeg, narrated=args.narrated)
     except (OSError, ValueError, ShortsRenderError, json.JSONDecodeError) as error:
         print(f"영상 미리보기 생성 실패: {error}", file=sys.stderr)
         return 1
     for output in outputs:
-        print(f"음성 없는 MP4 미리보기: {output}")
+        print(f"뉴스 쇼츠 MP4: {output}")
     return 0
 
 
