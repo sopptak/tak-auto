@@ -75,3 +75,13 @@ class DistributionWebTests(TestCase):
         self.targets["youtube"]["connected_at"] = "second"
         with self.assertRaisesRegex(ValueError, "변경"):
             open_review(ticket, web._LOCAL_CSRF_TOKEN.encode(), self.targets)
+
+    def test_private_media_registration_works_without_sharing_key(self):
+        from content_engine.media_assets import MediaAssetError, MediaAssetStore
+
+        payload = self.asset.path.read_bytes()
+        store = MediaAssetStore(self.scratch.name, "", "https://example.com", allow_private_without_key=True)
+        asset = store.save_stream(io.BytesIO(payload), len(payload), "private.mp4")
+        self.assertEqual(store.get_asset(asset.asset_id).path.read_bytes(), payload)
+        with self.assertRaises(MediaAssetError):
+            store.signed_url(asset.asset_id)

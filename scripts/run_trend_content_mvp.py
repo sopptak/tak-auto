@@ -453,6 +453,7 @@ def _media_asset_store() -> MediaAssetStore:
         DATA_DIR,
         os.getenv("TAK_AUTO_MEDIA_SIGNING_KEY", ""),
         os.getenv("TAK_AUTO_PUBLIC_URL", ""),
+        allow_private_without_key=True,
     )
 
 

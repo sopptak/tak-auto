@@ -86,13 +86,14 @@ class MediaAsset:
 
 
 class MediaAssetStore:
-    def __init__(self, data_dir: Path | str, signing_key: str, public_url: str = ""):
+    def __init__(self, data_dir: Path | str, signing_key: str, public_url: str = "",
+                 *, allow_private_without_key: bool = False):
         self.data_dir = Path(data_dir)
         self.asset_dir = self.data_dir / "media_assets"
         self.index_path = self.data_dir / "tak_auto_media_assets.json"
         self.signing_key = signing_key.strip()
         self.public_url = public_url.strip()
-        if len(self.signing_key) < 32:
+        if not allow_private_without_key and len(self.signing_key) < 32:
             raise MediaAssetError("TAK_AUTO_MEDIA_SIGNING_KEY는 32자 이상의 비밀값이어야 합니다.")
 
     def _load_index(self) -> list[dict[str, object]]:
@@ -275,6 +276,8 @@ class MediaAssetStore:
                 temporary_path.unlink(missing_ok=True)
 
     def _signature(self, asset_id: str, expires_at: int) -> str:
+        if len(self.signing_key) < 32:
+            raise MediaAssetError("TAK_AUTO_MEDIA_SIGNING_KEY는 32자 이상의 비밀값이어야 합니다.")
         message = f"{asset_id}:{expires_at}".encode("ascii")
         return hmac.new(self.signing_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
