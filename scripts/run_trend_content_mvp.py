@@ -34,6 +34,7 @@ from tak_scout.collector import collect_all, dedupe_candidates, load_sources
 from tak_scout.trend_scoring import rank_trend_candidates
 from content_engine.media_assets import MediaAssetError, MediaAssetStore, is_public_https_origin
 from content_engine.news_digest_shorts import NewsDigestPlanError, build_news_digest_storyboard
+from content_engine.operator_policies import PAGES as POLICY_PAGES, POLICY_LINKS, policy_page
 from content_engine.publishing_connections import (
     VERIFY_PLATFORMS, connection_dashboard, publishing_connection_statuses,
     verify_publishing_connection,
@@ -2823,7 +2824,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {advanced_tools_html}
 {f'<details class="toolbar"><summary>승인 기록</summary>{legacy_approval_html}</details>' if legacy_approval_html else ''}
 <div class="stage-two"><p><a href="/queue/diagnostics">게시 대기열 상태 진단</a> · 저장된 승인 정보와 게시 이력을 읽기 전용으로 확인합니다.</p>\n{queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}</div>
-</main><script nonce="{script_nonce}">
+<footer>{POLICY_LINKS}</footer></main><script nonce="{script_nonce}">
 const blogSteps = document.body.classList.contains("free-mode") ? [...document.querySelectorAll("[data-blog-step]")] : [];
 const stepLinks = document.querySelectorAll("[data-step-link]");
 const draftPicker = document.getElementById("draft-picker");
@@ -3351,6 +3352,9 @@ def create_handler():
                 self._finish_oauth(request_path[len(callback_prefix):])
                 return
             if not self._require_auth():
+                return
+            if request_path in POLICY_PAGES:
+                self._respond(policy_page(request_path))
                 return
             if request_path == "/shorts-distribution":
                 self._shorts_distribution_selection()

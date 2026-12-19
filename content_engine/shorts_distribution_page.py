@@ -3,6 +3,7 @@ from html import escape
 from urllib.parse import quote
 
 from scripts.review_and_send_short import MODES
+from .operator_policies import POLICY_LINKS
 
 LABELS = {"youtube": "YouTube", "threads": "Threads", "instagram": "Instagram", "tiktok": "TikTok"}
 
@@ -81,7 +82,7 @@ input:not([type=checkbox]),select,textarea{{font:inherit;max-width:100%;padding:
 button{{font:inherit;background:#155c48;border:0;border-radius:7px;color:white;padding:10px 16px;cursor:pointer}}
 button:disabled{{opacity:.5}}video{{display:block;max-height:52vh;max-width:100%;background:#142621}}
 </style><main><a href="/youtube-shorts">유튜브 쇼츠로 돌아가기</a>
-<h1>쇼츠 배포 검토</h1>{body}</main>{script}</html>'''
+<h1>쇼츠 배포 검토</h1>{body}<footer>{POLICY_LINKS}</footer></main>{script}</html>'''
 
 
 def selection(assets, configs, csrf, message=""):
