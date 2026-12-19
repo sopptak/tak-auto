@@ -2028,8 +2028,8 @@ code,pre{{overflow-wrap:anywhere}}
 <p><a href="/">블로그 원고로 돌아가기</a></p><h1>유튜브 쇼츠 준비</h1>
 <section><h2>채널 연결</h2><p>{status}</p>{connect}{redirect_hint}{storage_notice}</section>
 <section><h2>게시 전 미리보기</h2>
-<p>MP4와 게시 문구를 선택해 이 브라우저에서 확인하세요.</p>
-<label>쇼츠 영상 (MP4) <input id="shorts-file" type="file" accept=".mp4,video/mp4" required></label>
+<p>뉴스 쇼츠는 같은 이름의 MP4와 TXT를 함께 선택하면 제목과 기사 출처를 불러옵니다.</p>
+<label>쇼츠 영상 (MP4) <input id="shorts-file" type="file" accept=".mp4,.txt,video/mp4,text/plain" multiple required></label>
 <label>유튜브 제목 <input id="shorts-title" maxlength="100" required></label>
 <label>설명 <textarea id="shorts-description" maxlength="5000" rows="4"></textarea></label>
 <p>설명 끝에 <a href="{SHORTS_BLOG_URL}" target="_blank" rel="noopener noreferrer">탁지점장 네이버 블로그 주소</a>가 자동으로 들어갑니다.</p>
@@ -2077,13 +2077,50 @@ function clearPreview() {{
   feedback.textContent = "";
 }}
 for (const field of [fileInput, title, description]) field.addEventListener("input", clearPreview);
+let selectionVersion = 0;
+let newsVideo;
+let loadingCaption = false;
+fileInput.addEventListener("change", async () => {{
+  const version = ++selectionVersion;
+  clearPreview();
+  if (newsVideo) {{ title.value = ""; description.value = ""; }}
+  newsVideo = undefined;
+  loadingCaption = false;
+  const files = Array.from(fileInput.files);
+  if (files.length === 1 && files[0].name.toLowerCase().endsWith(".mp4")) return;
+  const mp4 = files.find(file => file.name.toLowerCase().endsWith(".mp4"));
+  const caption = files.find(file => file.name.toLowerCase().endsWith(".txt"));
+  if (files.length !== 2 || !mp4 || !caption || caption.size > 64 * 1024 ||
+      !/^daily-news-[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}-part-[12]$/i.test(mp4.name.slice(0,-4)) ||
+      mp4.name.slice(0,-4) !== caption.name.slice(0,-4)) {{
+    feedback.textContent = "같은 편의 뉴스 MP4와 TXT 또는 MP4 한 개를 선택하세요.";
+    return;
+  }}
+  loadingCaption = true;
+  try {{
+    const lines = (await caption.text()).trim().split(/\\r?\\n/);
+    if (version !== selectionVersion) return;
+    const headline = lines.shift().trim();
+    const body = lines.join("\\n").trim();
+    if (!headline || !body) throw new Error();
+    title.value = headline;
+    description.value = body;
+    newsVideo = mp4;
+    feedback.textContent = "영상 제목과 설명을 불러왔습니다. 미리보기에서 확인하세요.";
+  }} catch {{
+    if (version === selectionVersion) feedback.textContent = "뉴스 설명문을 읽지 못했습니다.";
+  }} finally {{
+    if (version === selectionVersion) loadingCaption = false;
+  }}
+}});
 video.addEventListener("error", () => {{
   if (approve) approve.disabled = true;
   if (objectUrl) feedback.textContent = "이 브라우저에서 영상을 재생하지 못했습니다. MP4 파일을 확인하세요.";
 }});
 document.getElementById("shorts-review").addEventListener("click", () => {{
   clearPreview();
-  const file = fileInput.files[0];
+  const file = newsVideo || (fileInput.files.length === 1 && fileInput.files[0]);
+  if (loadingCaption) {{ feedback.textContent = "설명문을 읽고 있습니다."; return; }}
   if (!file || !file.name.toLowerCase().endsWith(".mp4") || !file.size || file.size > {MAX_VIDEO_BYTES}) {{
     feedback.textContent = "100MB 이하의 MP4 파일을 선택하세요.";
     fileInput.focus();
@@ -2329,7 +2366,8 @@ def _page(
                 f'<p>{storyboard["video_count"]}편으로 나눴습니다. 긴 제목·요약 {storyboard["needs_shortening_count"]}건은 영상 길이에 맞게 줄여야 합니다. '
                 '이 구성안은 영상이나 게시물이 아닙니다.</p>'
                 '<button type="button" class="secondary copy" data-copy="news-storyboard-copy">쇼츠 구성안 복사</button> '
-                '<a href="/news-brief/shorts-plan.json">구성안 JSON 내려받기</a>'
+                '<a href="/news-brief/shorts-plan.json">구성안 JSON 내려받기</a> · '
+                '<a href="/youtube-shorts">완성한 뉴스 쇼츠 업로드</a>'
                 f'<pre id="news-storyboard-copy">{escape(storyboard_copy)}</pre></details>'
             )
     accepted_insights = [
