@@ -61,7 +61,7 @@ class ReviewedShortDistributionTests(TestCase):
         transfer.assert_called_once()
 
     def test_real_chunk_transport_uses_the_signed_url_and_correct_put_headers(self):
-        url = "https://open-upload.tiktokapis.com/video/?upload_id=test&upload_token=signed-test"
+        url = "https://open-upload-sg.tiktokapis.com/video/?upload_id=test&upload_token=signed-test"
         with patch("content_engine.tiktok_publisher.build_opener") as build:
             opener = build.return_value
             opener.open.return_value.__enter__.return_value.status = 201

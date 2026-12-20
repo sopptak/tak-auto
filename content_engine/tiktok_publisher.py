@@ -16,6 +16,7 @@ import time
 API_BASE = "https://open.tiktokapis.com"
 UPLOAD_HOSTS = frozenset({
     "open-upload.tiktokapis.com",
+    "open-upload-sg.tiktokapis.com",
     "upload.us.tiktokapis.com",
     "upload.tiktokapis.com",
 })
