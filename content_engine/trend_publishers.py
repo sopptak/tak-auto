@@ -29,13 +29,13 @@ def _history_path() -> Path:
     return Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))) / "threads_publish_log.json"
 
 
-def _threads_client() -> ThreadsClient:
+def _threads_client(*, data_dir: Path | None = None) -> ThreadsClient:
     """Use the encrypted web connection when it grants publishing; keep legacy env fallback."""
     encryption_key = os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", "").strip()
     if encryption_key:
         try:
             vault = OAuthTokenVault(
-                Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))) / "social_oauth_tokens.enc",
+                (data_dir or Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data")))) / "social_oauth_tokens.enc",
                 encryption_key,
             )
             connection = vault.get("threads")
@@ -129,13 +129,13 @@ def _publish_youtube_short(payload: Mapping[str, object]) -> str:
 
 
 
-def _publish_instagram_reel(payload: Mapping[str, object]) -> str:
+def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | None = None) -> str:
     """Publish a reviewed Reel from a publicly reachable HTTPS media URL."""
     video_url = str(payload.get("video_url") or payload.get("media_url") or "").strip()
     if not video_url and payload.get("media_asset_id"):
         try:
             asset_store = MediaAssetStore(
-                Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))),
+                data_dir or Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))),
                 os.getenv("TAK_AUTO_MEDIA_SIGNING_KEY", ""),
                 os.getenv("TAK_AUTO_PUBLIC_URL", ""),
             )
@@ -156,7 +156,7 @@ def _publish_instagram_reel(payload: Mapping[str, object]) -> str:
         raise PermanentPublishError("Instagram 게시용 암호화 인증 저장소 설정이 없습니다.")
     try:
         vault = OAuthTokenVault(
-            Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))) / "social_oauth_tokens.enc",
+            (data_dir or Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data")))) / "social_oauth_tokens.enc",
             encryption_key,
         )
         connection = vault.get("instagram_reels")

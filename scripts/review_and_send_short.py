@@ -69,8 +69,8 @@ def write_review(manifest, path):
     print(f"검토 페이지: {path.with_suffix('.html')}\n확인 코드: {code}")
 
 
-def linked(platform, scope, expected_account):
-    directory = Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data")))
+def linked(platform, scope, expected_account, *, data_dir=None):
+    directory = data_dir or Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data")))
     vault = OAuthTokenVault(directory / TOKEN_FILE_NAME, os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
     row = vault.get(platform) or {}
     if (str(row.get("account_id", "")) != expected_account or not row.get("access_token")
@@ -79,29 +79,29 @@ def linked(platform, scope, expected_account):
     return row
 
 
-def destinations(manifest, clip, db, *, approved_web_review=False):
+def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None):
     targets = manifest["targets"]
     caption = manifest["caption"]
     calls = {}
     if META_TARGETS & targets.keys():
         if not approved_web_review and os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").lower() != "true":
             raise ValueError("Threads·Instagram 게시 스위치가 꺼져 있습니다.")
-        store = MediaAssetStore(Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))),
+        store = MediaAssetStore(data_dir or Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))),
                                 os.getenv("TAK_AUTO_MEDIA_SIGNING_KEY", ""), os.getenv("TAK_AUTO_PUBLIC_URL", ""))
         asset = store.get_asset(manifest["asset_id"] or "")
         if digest(asset.path) != manifest["sha256"]:
             raise ValueError("등록된 영상과 검토한 영상이 다릅니다.")
         url = store.signed_url(asset.asset_id, ttl_seconds=1800)
         if "threads" in targets:
-            threads = _threads_client()
+            threads = _threads_client(data_dir=data_dir)
             if threads.get_profile().id != targets["threads"]:
                 raise ValueError("Threads 연결 계정이 검토한 계정과 다릅니다.")
             calls["threads"] = lambda: threads.publish_video(video_url=url, caption=caption).id
         if "instagram" in targets:
-            linked("instagram_reels", "instagram_business_content_publish", targets["instagram"])
-            calls["instagram"] = lambda: _publish_instagram_reel({"video_url": url, "caption": caption})
+            linked("instagram_reels", "instagram_business_content_publish", targets["instagram"], data_dir=data_dir)
+            calls["instagram"] = lambda: _publish_instagram_reel({"video_url": url, "caption": caption}, data_dir=data_dir)
     if "tiktok" in targets:
-        row = linked("tiktok", "video.upload", targets["tiktok"])
+        row = linked("tiktok", "video.upload", targets["tiktok"], data_dir=data_dir)
         tiktok = TikTokClient(access_token=row["access_token"], open_id=targets["tiktok"])
         calls["tiktok"] = lambda: tiktok.send_video_draft(clip)
     if "youtube" in targets:

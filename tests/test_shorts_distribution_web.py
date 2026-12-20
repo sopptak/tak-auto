@@ -69,6 +69,7 @@ class DistributionWebTests(TestCase):
                 self.handler(ticket=ticket, confirm="yes")._handle_shorts_distribution(approve=True)
         send.assert_called_once()
         self.assertEqual(set(send.call_args.args[0]["targets"]), set(self.targets))
+        self.assertEqual(send.call_args.kwargs["data_dir"], web.DATA_DIR)
 
     def test_reconnected_account_requires_new_review(self):
         _, ticket = prepare_review(self.asset, ["youtube"], self.targets, "제목", "", web._LOCAL_CSRF_TOKEN.encode())

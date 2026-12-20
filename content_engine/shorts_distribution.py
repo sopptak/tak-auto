@@ -58,9 +58,9 @@ def open_review(ticket, secret, current):
     return draft
 
 
-def dispatch_review(draft, clip, store):
+def dispatch_review(draft, clip, store, *, data_dir):
     # Production uses the same persistent database as the private YouTube flow.
-    calls = destinations(draft, clip, None, approved_web_review=True)
+    calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir)
     results = {}
     for platform, call in calls.items():
         key = f"fanout:{platform}:{draft['targets'][platform]}:{draft['sha256']}"

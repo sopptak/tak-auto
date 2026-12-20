@@ -1,14 +1,35 @@
+import io
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from content_engine.media_assets import MediaAssetStore
 from content_engine.threads_publisher import ThreadsClient
 from content_engine.tiktok_publisher import TikTokClient
-from scripts.review_and_send_short import send_approved
+from scripts.review_and_send_short import destinations, print_review, send_approved
 
 
 class ReviewedShortDistributionTests(TestCase):
+    def test_web_dispatch_uses_the_server_resolved_media_directory(self):
+        with TemporaryDirectory() as temporary:
+            configured = Path(temporary) / "configured"
+            effective = Path(temporary) / "fallback"
+            key = "a" * 32
+            origin = "https://media.example.com"
+            payload = b"\x00\x00\x00\x18ftypmp42" + b"\0" * 32
+            asset = MediaAssetStore(effective, key, origin).save_stream(io.BytesIO(payload), len(payload), "news.mp4")
+            manifest = print_review(asset.path, {"threads": "account"}, "오늘의 뉴스", "", asset.asset_id)
+            with patch.dict(os.environ, {"TAK_AUTO_DATA_DIR": str(configured),
+                                         "TAK_AUTO_MEDIA_SIGNING_KEY": key, "TAK_AUTO_PUBLIC_URL": origin}):
+                with patch("scripts.review_and_send_short._threads_client") as client:
+                    client.return_value.get_profile.return_value.id = "account"
+                    calls = destinations(manifest, asset.path, None, approved_web_review=True, data_dir=effective)
+                    self.assertEqual(set(calls), {"threads"})
+                    client.assert_called_once_with(data_dir=effective)
+                    client.return_value.publish_video.assert_not_called()
+
     def test_threads_waits_for_processing_before_publish(self):
         transport = Mock(side_effect=[{"id": "123"}, {"status": "IN_PROGRESS"},
                                       {"status": "FINISHED"}, {"id": "456"}])
