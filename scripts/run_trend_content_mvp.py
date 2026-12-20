@@ -3653,7 +3653,7 @@ def create_handler():
                     asset = _media_asset_store().get_asset(field("asset"))
                     draft, ticket = prepare_review(
                         asset, form.get("target", []), configs, field("title").strip(),
-                        field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(),
+                        field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=field("mode") or "selected",
                     )
                     self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                     return

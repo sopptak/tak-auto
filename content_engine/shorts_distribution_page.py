@@ -4,6 +4,7 @@ from urllib.parse import quote
 
 from scripts.review_and_send_short import MODES
 from .operator_policies import POLICY_LINKS
+from .shorts_distribution import PUBLIC_PLATFORMS
 
 LABELS = {"youtube": "YouTube", "threads": "Threads", "instagram": "Instagram", "tiktok": "TikTok"}
 
@@ -43,10 +44,10 @@ document.addEventListener("submit", async (event) => {{
   const form = event.target;
   if (!["/shorts-distribution/review", "/shorts-distribution/approve"].includes(form.getAttribute("action"))) return;
   event.preventDefault();
-  const data = new FormData(form);
+  const data = new FormData(form, event.submitter);
   const payload = {{}};
   for (const key of new Set(data.keys())) payload[key] = data.getAll(key);
-  const button = form.querySelector("button[type=submit]");
+  const button = event.submitter || form.querySelector("button[type=submit]");
   button.disabled = true;
   try {{
     const response = await fetch(form.getAttribute("action"), {{
@@ -101,6 +102,7 @@ def selection(assets, configs, csrf, message=""):
             checks.append(f'<label><input type="checkbox" disabled> <b>{label}</b>'
                           ' <small>계정 연결 또는 전송 권한 필요</small></label>')
     notice = f'<p role="alert">{escape(message)}</p>' if message else ""
+    public_disabled = "" if all(key in configs for key in PUBLIC_PLATFORMS) else " disabled"
     return f'''{notice}<section><h2>영상</h2>
 <label for="mp4">새 MP4 등록</label><input id="mp4" type="file" accept="video/mp4,.mp4">
 <button id="register" type="button">등록</button><p id="upload-status" role="status"></p></section>
@@ -110,12 +112,17 @@ def selection(assets, configs, csrf, message=""):
 <label for="title">제목</label><input id="title" name="title" required maxlength="100">
 <label for="caption">공통 설명</label><textarea id="caption" name="caption" maxlength="2200" rows="4"></textarea>
 <fieldset><legend>전송 대상</legend>{"".join(checks)}</fieldset>
-<button type="submit">전송 전 검토</button></form>'''
+<button type="submit">전송 전 검토</button>
+<button type="submit" name="mode" value="public"{public_disabled}>일괄 공개 검토</button>
+<p>YouTube · Threads · Instagram 게시를 한 번에 승인합니다. TikTok을 선택하면 받은편지함 초안도 함께 전송합니다.</p></form>'''
 
 
 def confirmation(draft, ticket, csrf):
+    public = draft.get("mode") == "public"
+    modes = {**MODES, "youtube": "새 영상 공개 업로드 또는 기존 영상 공개 전환"} if public else MODES
+    label = "일괄 공개 게시 승인" if public else "선택한 플랫폼 승인 및 전송"
     items = "".join(f'<li><b>{LABELS[key]}</b> · {escape(account["name"])}'
-                    f'<small>{escape(MODES[key])}</small></li>'
+                    f'<small>{escape(modes[key])}</small></li>'
                     for key, account in draft["accounts"].items())
     url = f'/shorts-distribution/media/{quote(draft["asset_id"], safe="")}'
     return f'''<section><h2>{escape(draft["title"])}</h2>
@@ -126,12 +133,13 @@ def confirmation(draft, ticket, csrf):
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
 <label><input type="checkbox" name="confirm" value="yes" required>
 영상과 대상 계정, 공개 범위를 확인했으며 표시된 작업을 승인합니다.</label>
-<button type="submit">선택한 플랫폼 승인 및 전송</button> <a href="/shorts-distribution">다시 선택</a>
+<button type="submit">{label}</button> <a href="/shorts-distribution">다시 선택</a>
 </form>'''
 
 
 def receipt(results):
     labels = {"sent": "전송 완료", "already_sent": "기존 결과", "inbox_draft": "받은편지함 초안 전달",
+              "already_public": "기존 영상 공개 확인", "check_youtube_visibility": "YouTube 공개 상태 확인 필요",
               "check_provider": "결과 미확정 · 재전송 전 계정 확인"}
     items = "".join(f'<li><b>{LABELS[key]}</b> · {labels[row["state"]]}'
                     + (f' · {escape(str(row["id"]))}' if row.get("id") else "") + "</li>"

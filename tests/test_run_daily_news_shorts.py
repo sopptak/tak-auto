@@ -28,6 +28,15 @@ class DailyShortsUploadTests(TestCase):
             video_path=Path("part.mp4"), title="title", description="caption", privacy_status="private",
         )
 
+    def test_public_approval_reuses_the_private_video_without_a_second_upload(self):
+        self.upload()
+        self.client.get_video_status.return_value.privacy_status = "public"
+        result = upload_one(self.db, "channel:2026-12-20:1", self.client, Path("part.mp4"), "title", "caption",
+                            privacy_status="public", channel_id="owned-channel")
+        self.assertEqual(result, {"video_id": "example1234", "visibility": "public", "reused": True})
+        self.client.upload_short.assert_called_once()
+        self.client.make_video_public.assert_called_once_with("example1234", "owned-channel")
+
     def test_uncertain_response_does_not_upload_twice(self):
         self.client.upload_short.side_effect = OSError
         with self.assertRaises(OSError):

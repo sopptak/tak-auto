@@ -95,7 +95,8 @@ def collect_brief(now, count):
     return {"date": now.date().isoformat(), "entries": entries}
 
 
-def upload_one(db, key, client, path, title, description, *, shared_store=None):
+def upload_one(db, key, client, path, title, description, *, shared_store=None, privacy_status="private",
+               channel_id=""):
     if shared_store is None:
         with db:
             claimed = db.execute("INSERT OR IGNORE INTO uploads(key) VALUES (?)", (key,)).rowcount
@@ -107,16 +108,18 @@ def upload_one(db, key, client, path, title, description, *, shared_store=None):
     if not claimed and not saved_id:
         raise ValueError("이 날짜의 업로드 결과가 불확실합니다. 중복을 막기 위해 YouTube Studio에서 먼저 확인하세요.")
     if claimed:
-        result = client.upload_short(video_path=path, title=title, description=description, privacy_status="private")
+        result = client.upload_short(video_path=path, title=title, description=description, privacy_status=privacy_status)
         saved_id = result.video_id
         if shared_store is None:
             with db:
                 db.execute("UPDATE uploads SET video_id = ? WHERE key = ?", (saved_id, key))
         else:
             shared_store.complete_upload(key, saved_id)
+    elif privacy_status == "public":
+        client.make_video_public(saved_id, channel_id)
     status = client.get_video_status(saved_id)
-    if not status.found or status.privacy_status != "private" or status.upload_status in {"failed", "rejected", "deleted"}:
-        raise ValueError(f"YouTube Studio에서 비공개 업로드 상태를 확인하세요: {saved_id}")
+    if not status.found or status.privacy_status != privacy_status or status.upload_status in {"failed", "rejected", "deleted"}:
+        raise ValueError(f"YouTube Studio에서 업로드의 공개 범위를 확인하세요: {saved_id}")
     return {"video_id": saved_id, "visibility": status.privacy_status, "reused": not bool(claimed)}
 
 def upload_client():

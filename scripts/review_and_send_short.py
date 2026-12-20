@@ -80,7 +80,8 @@ def linked(platform, scope, expected_account, *, data_dir=None):
     return row
 
 
-def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None, tiktok_initialized=None):
+def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None, tiktok_initialized=None,
+                 public=False):
     targets = manifest["targets"]
     caption = manifest["caption"]
     calls = {}
@@ -112,8 +113,15 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             raise ValueError("YouTube 연결 채널이 검토한 채널과 다릅니다.")
         key = (daily_news_upload_key(account.channel_id, manifest["title"])
                or f"fanout-youtube:{account.channel_id}:{manifest['sha256']}")
-        calls["youtube"] = lambda: upload_one(db, key, youtube, clip, manifest["title"],
-                                              shorts_description_with_blog(caption), shared_store=shared)["video_id"]
+        def send_youtube(existing_video_id=None):
+            if existing_video_id is not None:
+                return youtube.make_video_public(existing_video_id, account.channel_id)
+            return upload_one(
+                db, key, youtube, clip, manifest["title"], shorts_description_with_blog(caption),
+                shared_store=shared, privacy_status="public" if public else "private", channel_id=account.channel_id,
+            )["video_id"]
+
+        calls["youtube"] = send_youtube
     return calls
 
 

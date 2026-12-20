@@ -448,6 +448,40 @@ class YouTubeClient:
         access_token = self._get_access_token()
         return YouTubeVideoStatus.from_response(video_id, self.status_transport(access_token, video_id, self.timeout_seconds))
 
+    def make_video_public(self, video_id: str, channel_id: str) -> str:
+        """Make the previously approved upload public, preserving its status settings."""
+        access_token = self._get_access_token()
+        response = self.status_transport(access_token, video_id, self.timeout_seconds)
+        items = response.get("items") or []
+        item = items[0] if items else {}
+        if item.get("id") != video_id or (item.get("snippet") or {}).get("channelId") != channel_id:
+            raise YouTubeAPIError("기존 영상이 검토한 YouTube 채널의 소유인지 확인할 수 없습니다.")
+        status = item.get("status") or {}
+        if status.get("uploadStatus") in {"failed", "rejected", "deleted"}:
+            raise YouTubeAPIError("YouTube에 공개할 수 있는 영상 상태가 아닙니다.")
+        if status.get("privacyStatus") == "public":
+            return video_id
+        fields = ("embeddable", "publicStatsViewable", "license", "selfDeclaredMadeForKids",
+                  "containsSyntheticMedia")
+        payload = {"id": video_id, "status": {key: status[key] for key in fields if key in status}}
+        payload["status"]["privacyStatus"] = "public"
+        request = Request(
+            f"{VIDEOS_URL}?part=status",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
+            method="PUT",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as reply:
+                updated = json.loads(reply.read().decode("utf-8"))
+        except HTTPError as error:
+            raise YouTubeAPIError(_safe_http_error_message("YouTube Video Visibility", error)) from None
+        except (OSError, ValueError):
+            raise YouTubeAPIError("YouTube 공개 상태 변경 결과를 확인할 수 없습니다.") from None
+        if updated.get("id") != video_id or (updated.get("status") or {}).get("privacyStatus") != "public":
+            raise YouTubeAPIError("YouTube에서 공개 전환을 확인하지 못했습니다.")
+        return video_id
+
     def wait_for_processing(
         self,
         video_id: str,

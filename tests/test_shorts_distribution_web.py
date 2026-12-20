@@ -53,6 +53,54 @@ class DistributionWebTests(TestCase):
         for entry in ("YouTube", "Threads", "Instagram", "TikTok", "비공개", "초안", 'name="confirm"'):
             self.assertIn(entry, html)
 
+    def test_public_review_selects_only_the_three_public_destinations(self):
+        handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", mode="public")
+        with patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler._handle_shorts_distribution(approve=False)
+        send.assert_not_called()
+        html = handler._shorts_distribution_response.call_args.args[0]
+        self.assertIn("일괄 공개 게시 승인", html)
+        self.assertIn("기존 영상 공개 전환", html)
+        self.assertNotIn("<b>TikTok</b>", html)
+
+    def test_public_review_can_include_tiktok_only_as_an_inbox_draft(self):
+        handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", mode="public", target=["tiktok"])
+        handler._handle_shorts_distribution(approve=False)
+        html = handler._shorts_distribution_response.call_args.args[0]
+        self.assertIn("<b>TikTok</b>", html)
+        self.assertIn("받은편지함 초안", html)
+
+    def test_public_review_does_not_silently_drop_a_disconnected_account(self):
+        del self.targets["instagram"]
+        handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", mode="public")
+        handler._handle_shorts_distribution(approve=False)
+        self.assertEqual(handler._shorts_distribution_selection.call_args.args[1], 400)
+
+    def test_public_dispatch_checks_existing_youtube_and_starts_new_posts_in_parallel(self):
+        from threading import Barrier
+
+        draft, _ = prepare_review(self.asset, [], self.targets, "제목", "", b"x" * 32, mode="public")
+        barrier = Barrier(3, timeout=3)
+
+        def finish(remote_id):
+            barrier.wait()
+            return remote_id
+
+        from content_engine.shorts_distribution import _upload_key
+        existing_key = _upload_key(draft, "youtube")
+        store = Mock()
+        store.claim_upload.side_effect = lambda key: {"video_id": "existing-youtube"} if key == existing_key else None
+        calls = {"youtube": Mock(side_effect=finish),
+                 "threads": Mock(side_effect=lambda: finish("new-thread")),
+                 "instagram": Mock(side_effect=lambda: finish("new-reel"))}
+        with patch("content_engine.shorts_distribution.destinations", return_value=calls) as destinations:
+            result = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+        self.assertTrue(destinations.call_args.kwargs["public"])
+        calls["youtube"].assert_called_once_with("existing-youtube")
+        self.assertEqual(result["youtube"]["state"], "already_public")
+        self.assertEqual(result["threads"]["id"], "new-thread")
+        self.assertEqual(result["instagram"]["id"], "new-reel")
+
     def test_approval_requires_confirmation_and_exact_original_video(self):
         _, ticket = prepare_review(self.asset, ["youtube"], self.targets, "날짜 테스트 영상", "",
                                    web._LOCAL_CSRF_TOKEN.encode())

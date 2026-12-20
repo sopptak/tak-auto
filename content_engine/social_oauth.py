@@ -430,6 +430,8 @@ class SocialOAuthClient:
         if provider.scopes:
             delimiter = "," if platform in {"tiktok", "instagram_reels", "facebook", "threads"} else " "
             scopes = provider.scopes
+            if platform == "youtube_shorts" and self.environ.get("TAK_AUTO_YOUTUBE_VISIBILITY_EDIT") == "true":
+                scopes = (*scopes, "https://www.googleapis.com/auth/youtube.force-ssl")
             if platform == "tiktok" and os.getenv("TAK_AUTO_TIKTOK_DRAFT_OAUTH") == "true":
                 scopes = ("user.info.basic", "video.upload")
             params["scope"] = delimiter.join(scopes)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,6 +60,22 @@ class NoNetworkMixin:
 
 
 class VideoStatusTests(NoNetworkMixin, unittest.TestCase):
+    def test_public_conversion_verifies_owner_and_preserves_status_fields(self):
+        status = _status_response("succeeded")
+        status["items"][0]["snippet"]["channelId"] = "owner"
+        status["items"][0]["status"].update(embeddable=True, containsSyntheticMedia=True)
+        reply = b'{"id":"vid1","status":{"privacyStatus":"public"}}'
+        with mock.patch("content_engine.youtube_publisher.urlopen",
+                        return_value=contextlib.closing(io.BytesIO(reply))) as request:
+            self.assertEqual(_client([status]).make_video_public("vid1", "owner"), "vid1")
+        outgoing = request.call_args.args[0]
+        self.assertEqual(outgoing.get_method(), "PUT")
+        self.assertEqual(json.loads(outgoing.data), {
+            "id": "vid1", "status": {"privacyStatus": "public", "embeddable": True, "containsSyntheticMedia": True},
+        })
+        with self.assertRaisesRegex(YouTubeAPIError, "소유"):
+            _client([status]).make_video_public("vid1", "wrong-owner")
+
     def test_status_response_is_parsed(self) -> None:
         status = _client([_status_response("succeeded")]).get_video_status("vid1")
         self.assertEqual((status.found, status.privacy_status, status.processing_status, status.title),

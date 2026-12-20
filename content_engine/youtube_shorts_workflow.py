@@ -29,6 +29,12 @@ def shorts_description_with_blog(description: str) -> str:
 
 
 class YouTubeWorkflowStore(PostgresDocumentStore):
+    @staticmethod
+    def _upload_db_key(key):
+        if re.fullmatch(r"upload:[0-9a-f]{64}", key):
+            return key
+        return "upload:" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+
     def _read_state(self, key):
         with self._connection() as connection:
             row = connection.execute(
@@ -49,6 +55,7 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
             )
 
     def claim_upload(self, key: str):
+        key = self._upload_db_key(key)
         with self._connection() as connection:
             claimed = connection.execute(
                 """insert into tak_auto_private.youtube_shorts_state (key, payload)
@@ -62,6 +69,7 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
             ).fetchone()[0]
 
     def complete_upload(self, key: str, video_id: str):
+        key = self._upload_db_key(key)
         with self._connection() as connection:
             connection.execute(
                 """update tak_auto_private.youtube_shorts_state

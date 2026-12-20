@@ -1,4 +1,5 @@
 """Review receipts and an approval-only dispatch for a registered short video."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -15,6 +16,7 @@ SCOPES = {
     "instagram": {"instagram_business_basic", "instagram_business_content_publish"},
     "tiktok": {"video.upload"},
 }
+PUBLIC_PLATFORMS = ("youtube", "threads", "instagram")
 
 
 def review_targets(connections):
@@ -31,7 +33,14 @@ def review_targets(connections):
     return targets
 
 
-def prepare_review(asset, selected, configs, title, caption, secret):
+def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected"):
+    if mode == "public":
+        include_tiktok = "tiktok" in selected
+        selected = [*PUBLIC_PLATFORMS, *(("tiktok",) if include_tiktok else ())]
+        if any(key not in configs for key in selected):
+            raise ValueError("일괄 배포에 필요한 연결 계정과 전송 권한을 확인하세요.")
+    elif mode != "selected":
+        raise ValueError("지원하지 않는 배포 방식입니다.")
     if not selected or len(selected) != len(set(selected)) or any(key not in configs for key in selected):
         raise ValueError("연결과 권한이 확인된 계정을 선택하세요.")
     approved = {key: configs[key] for key in selected}
@@ -42,6 +51,7 @@ def prepare_review(asset, selected, configs, title, caption, secret):
     draft["filename"] = asset.filename
     draft.pop("video")
     draft["accounts"] = approved
+    draft["mode"] = mode
     now = datetime.now(timezone.utc)
     ticket = jwt.encode({"aud": PURPOSE, "iat": now, "exp": now + timedelta(minutes=15),
                          "draft": draft}, secret, algorithm="HS256")
@@ -73,25 +83,35 @@ def dispatch_review(draft, clip, store, *, data_dir):
         tiktok_request_id = request_id
         store.record_upload_request(_upload_key(draft, "tiktok"), request_id)
 
+    public = draft.get("mode") == "public"
     calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir,
-                         tiktok_initialized=record_tiktok_request)
-    results = {}
-    for platform, call in calls.items():
+                         tiktok_initialized=record_tiktok_request, public=public)
+
+    def send(platform, call):
         key = _upload_key(draft, platform)
         previous = store.claim_upload(key)
         if previous is not None:
             saved_id = previous.get("video_id")
-            results[platform] = {"state": "already_sent" if saved_id else "check_provider",
-                                 "id": saved_id or previous.get("request_id")}
-            continue
+            if public and platform == "youtube" and saved_id:
+                try:
+                    call(saved_id)
+                except (ValueError, OSError, RuntimeError):
+                    return {"state": "check_youtube_visibility", "id": saved_id}
+                return {"state": "already_public", "id": saved_id}
+            return {"state": "already_sent" if saved_id else "check_provider",
+                    "id": saved_id or previous.get("request_id")}
         try:
             remote_id = call()
         except (ValueError, OSError, RuntimeError):
             # The remote may have accepted this request. Keep the claim across restarts.
-            results[platform] = {"state": "check_provider",
-                                 "id": tiktok_request_id if platform == "tiktok" else None}
-            continue
+            return {"state": "check_provider",
+                    "id": tiktok_request_id if platform == "tiktok" else None}
         store.complete_upload(key, remote_id)
-        results[platform] = {"state": "inbox_draft" if platform == "tiktok" else "sent",
-                             "id": remote_id, "mode": MODES[platform]}
-    return results
+        return {"state": "inbox_draft" if platform == "tiktok" else "sent",
+                "id": remote_id, "mode": MODES[platform]}
+
+    if public:
+        with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+            pending = {platform: pool.submit(send, platform, call) for platform, call in calls.items()}
+        return {platform: future.result() for platform, future in pending.items()}
+    return {platform: send(platform, call) for platform, call in calls.items()}
