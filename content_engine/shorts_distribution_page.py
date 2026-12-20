@@ -103,7 +103,15 @@ def selection(assets, configs, csrf, message=""):
                           ' <small>계정 연결 또는 전송 권한 필요</small></label>')
     notice = f'<p role="alert">{escape(message)}</p>' if message else ""
     public_disabled = "" if all(key in configs for key in PUBLIC_PLATFORMS) else " disabled"
-    return f'''{notice}<section><h2>영상</h2>
+    return f'''{notice}<details>
+<summary>쇼츠 배포 사용법</summary>
+<ol>
+<li><b>영상 등록</b>에서 100MB 이하 MP4를 등록하고 제목과 설명을 입력합니다.</li>
+<li><b>일괄 공개 검토</b>를 누르면 YouTube·Threads·Instagram이 선택됩니다. 원하는 채널만 보낼 때는 대상을 체크하고 <b>전송 전 검토</b>를 누릅니다.</li>
+<li>미리보기에서 영상과 계정, 공개 범위를 확인한 뒤 승인합니다. 기존 YouTube 영상의 공개 전환에는 해당 채널의 영상 수정 권한이 필요합니다.</li>
+<li>TikTok을 선택하면 초안으로 전송합니다. 휴대폰에서 같은 계정으로 TikTok 앱의 <b>받은편지함</b>을 열고 업로드 알림을 확인합니다. 결과가 미확정이면 받은편지함부터 확인한 뒤 재전송 여부를 결정합니다.</li>
+</ol>
+</details><section><h2>영상</h2>
 <label for="mp4">새 MP4 등록</label><input id="mp4" type="file" accept="video/mp4,.mp4">
 <button id="register" type="button">등록</button><p id="upload-status" role="status"></p></section>
 <form action="/shorts-distribution/review" method="post">

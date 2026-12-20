@@ -172,6 +172,8 @@ class DistributionWebTests(TestCase):
         self.assertIn("탁자동 대시보드", html)
         self.assertIn('id="blog-workspace"', html)
         self.assertIn('id="shorts-workspace"', html)
+        self.assertIn("<details>\n<summary>쇼츠 배포 사용법</summary>", html)
+        self.assertIn("휴대폰에서 같은 계정으로 TikTok 앱", html)
         self.assertIn('action="/perplexity/import"', html)
         review = html.split('action="/shorts-distribution/review"', 1)[1].split("</form>", 1)[0]
         self.assertEqual(review.count('name="_tak_csrf"'), 1)
