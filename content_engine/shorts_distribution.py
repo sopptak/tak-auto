@@ -1,5 +1,6 @@
 """Review receipts and an approval-only dispatch for a registered short video."""
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 
 import jwt
 
@@ -63,7 +64,8 @@ def dispatch_review(draft, clip, store, *, data_dir):
     calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir)
     results = {}
     for platform, call in calls.items():
-        key = f"fanout:{platform}:{draft['targets'][platform]}:{draft['sha256']}"
+        identity = f"fanout:{platform}:{draft['targets'][platform]}:{draft['sha256']}"
+        key = f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
         previous = store.claim_upload(key)
         if previous is not None:
             saved_id = previous.get("video_id")

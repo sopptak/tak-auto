@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
-from content_engine.shorts_distribution import open_review, prepare_review, review_targets
+from content_engine.shorts_distribution import dispatch_review, open_review, prepare_review, review_targets
 from scripts import run_trend_content_mvp as web
 
 
@@ -76,6 +76,24 @@ class DistributionWebTests(TestCase):
         self.targets["youtube"]["connected_at"] = "second"
         with self.assertRaisesRegex(ValueError, "변경"):
             open_review(ticket, web._LOCAL_CSRF_TOKEN.encode(), self.targets)
+
+    def test_dispatch_uses_database_upload_keys_and_preserves_receipts(self):
+        draft, _ = prepare_review(self.asset, ["threads", "tiktok"], self.targets, "제목", "", b"x" * 32)
+        receipts = {}
+        store = Mock()
+        store.claim_upload.side_effect = receipts.get
+        store.complete_upload.side_effect = lambda key, video_id: receipts.update({key: {"video_id": video_id}})
+        calls = {"threads": Mock(return_value="post-id"), "tiktok": Mock(return_value="draft-id")}
+        with patch("content_engine.shorts_distribution.destinations", return_value=calls):
+            first = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+            second = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+        self.assertEqual(len(receipts), 2)
+        for key in receipts:
+            self.assertRegex(key, r"^upload:[0-9a-f]{64}$")
+        self.assertEqual(first["tiktok"]["state"], "inbox_draft")
+        self.assertEqual(second["threads"], {"state": "already_sent", "id": "post-id"})
+        for send in calls.values():
+            send.assert_called_once_with()
 
     def test_private_media_registration_works_without_sharing_key(self):
         from content_engine.media_assets import MediaAssetError, MediaAssetStore
