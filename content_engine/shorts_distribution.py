@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import os
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import jwt
@@ -153,6 +154,15 @@ def lookup_tiktok_draft(asset, account, store, *, data_dir, resume=False):
               "uploaded_bytes": result.uploaded_bytes}
     if can_resume:
         status["can_resume"] = True
+        if previous.get("tiktok_error") == "unrecognized_upload_host":
+            from cryptography.fernet import InvalidToken
+
+            try:
+                cipher = _fernet(os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
+                upload_url = cipher.decrypt(encrypted_url.encode("ascii")).decode("utf-8")
+                status["upload_host"] = urlsplit(upload_url).hostname
+            except (InvalidToken, UnicodeError, ValueError):
+                pass
     elif result.status == "PROCESSING_UPLOAD" and result.uploaded_bytes is not None and not encrypted_url:
         status["session_missing"] = True
     if replacement is None and _tiktok_replacement_allowed(previous, result):

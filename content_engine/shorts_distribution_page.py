@@ -167,6 +167,8 @@ def _result_text(row):
         parts.append(f'오류 코드 {escape(str(row["reason"]))}')
     if row.get("uploaded_bytes") is not None:
         parts.append(f'TikTok 수신 용량 {row["uploaded_bytes"]:,}바이트')
+    if row.get("upload_host"):
+        parts.append(f'업로드 호스트 {escape(str(row["upload_host"]))}')
     return " · ".join(parts)
 
 
