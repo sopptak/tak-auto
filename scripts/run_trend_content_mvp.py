@@ -42,6 +42,7 @@ from content_engine.publishing_connections import (
 from content_engine.postgres_draft_store import PostgresDraftStore
 from content_engine.postgres_queue_store import open_publishing_queue, queue_backend
 from content_engine.postgres_document_store import DocumentStoreError, PostgresDocumentStore
+from content_engine.social_oauth_storage import open_social_token_vault
 from content_engine.publishing_queue import QueueError, QueueStoreError, queue_dashboard
 from content_engine.publishing_queue_audit import audit_queue_file, audit_queue_snapshot, queue_audit_page
 from content_engine.performance_insight import load_insights, STATUS_ACCEPTED
@@ -446,7 +447,7 @@ def _read_connection_checks() -> dict:
 
 
 def _oauth_vault() -> OAuthTokenVault:
-    return OAuthTokenVault(OAUTH_TOKENS_PATH, os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
+    return open_social_token_vault(OAUTH_TOKENS_PATH, os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
 
 
 def _media_asset_store() -> MediaAssetStore:
@@ -475,7 +476,7 @@ def _read_oauth_connections(environ=None) -> tuple[dict[str, dict[str, str]], st
             vault = _oauth_vault()
         else:
             data_dir = Path(values.get("TAK_AUTO_DATA_DIR", str(DATA_DIR)))
-            vault = OAuthTokenVault(data_dir / "social_oauth_tokens.enc", encryption_key)
+            vault = open_social_token_vault(data_dir / "social_oauth_tokens.enc", encryption_key, environ=values)
         return vault.public_connections(), ""
     except SocialOAuthError as error:
         return {}, str(error)

@@ -44,16 +44,21 @@ class ReviewedShortDistributionTests(TestCase):
     def test_tiktok_sends_only_to_inbox(self):
         transport = Mock(side_effect=[{"data": {"publish_id": "draft-1", "upload_url": "https://upload.example"}},
                                       {"data": {"status": "SEND_TO_USER_INBOX"}}])
-        upload = Mock(return_value=201)
+        initialized = Mock()
+
+        def upload(*args, **kwargs):
+            initialized.assert_called_once_with("draft-1")
+            return 201
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "short.mp4"
             path.write_bytes(b"sample")
-            client = TikTokClient("token", "account", json_transport=transport, upload_transport=upload)
-            self.assertEqual(client.send_video_draft(path), "draft-1")
+            transfer = Mock(side_effect=upload)
+            client = TikTokClient("token", "account", json_transport=transport, upload_transport=transfer)
+            self.assertEqual(client.send_video_draft(path, on_initialized=initialized), "draft-1")
         first = transport.call_args_list[0]
         self.assertTrue(first.args[1].endswith("/inbox/video/init/"))
         self.assertNotIn("post_info", first.kwargs["body"])
-        upload.assert_called_once()
+        transfer.assert_called_once()
 
     def test_modified_review_cannot_call_destination(self):
         with TemporaryDirectory() as temporary:

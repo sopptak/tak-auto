@@ -194,7 +194,8 @@ class TikTokClient:
         if offset != size:
             raise ValueError("TikTok 영상 전송 길이가 원본 파일 크기와 일치하지 않습니다.")
 
-    def send_video_draft(self, video_path: Path | str, *, poll_attempts: int = 12) -> str:
+    def send_video_draft(self, video_path: Path | str, *, poll_attempts: int = 12,
+                         on_initialized: Callable[[str], None] | None = None) -> str:
         """Send an MP4 to the TikTok inbox for the account owner to review and post."""
         path = Path(video_path)
         if not path.is_file() or path.suffix.lower() != ".mp4" or not 1 <= poll_attempts <= 30:
@@ -214,6 +215,8 @@ class TikTokClient:
         if not isinstance(data, dict) or not data.get("publish_id") or not data.get("upload_url"):
             raise TikTokAPIError("TikTok 초안 업로드 ID 또는 주소를 확인할 수 없습니다.")
         publish_id = str(data["publish_id"])
+        if on_initialized is not None:
+            on_initialized(publish_id)
         self._upload_file(path, str(data["upload_url"]))
         for attempt in range(poll_attempts):
             response = self.json_transport(

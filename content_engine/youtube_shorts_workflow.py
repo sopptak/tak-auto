@@ -70,6 +70,16 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
             )
 
 
+    def record_upload_request(self, key: str, request_id: str):
+        with self._connection() as connection:
+            connection.execute(
+                """update tak_auto_private.youtube_shorts_state
+                   set payload = payload || jsonb_build_object('request_id', %s::text), updated_at = now()
+                   where key = %s and payload ->> 'status' = 'uploading'""",
+                (request_id, key),
+            )
+
+
 class YouTubeChannelVault(OAuthTokenVault):
     """Use the existing encrypted vault format, stored in a private database row."""
 

@@ -19,7 +19,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from content_engine.media_assets import MediaAssetStore
-from content_engine.social_oauth import OAuthTokenVault, TOKEN_FILE_NAME
+from content_engine.social_oauth import TOKEN_FILE_NAME
+from content_engine.social_oauth_storage import open_social_token_vault
 from content_engine.tiktok_publisher import TikTokClient
 from content_engine.trend_publishers import _publish_instagram_reel, _threads_client
 from content_engine.youtube_shorts_workflow import daily_news_upload_key, shorts_description_with_blog
@@ -71,7 +72,7 @@ def write_review(manifest, path):
 
 def linked(platform, scope, expected_account, *, data_dir=None):
     directory = data_dir or Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data")))
-    vault = OAuthTokenVault(directory / TOKEN_FILE_NAME, os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
+    vault = open_social_token_vault(directory / TOKEN_FILE_NAME, os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
     row = vault.get(platform) or {}
     if (str(row.get("account_id", "")) != expected_account or not row.get("access_token")
             or scope not in str(row.get("granted_scopes", "")).replace(",", " ").split()):
@@ -79,7 +80,7 @@ def linked(platform, scope, expected_account, *, data_dir=None):
     return row
 
 
-def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None):
+def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None, tiktok_initialized=None):
     targets = manifest["targets"]
     caption = manifest["caption"]
     calls = {}
@@ -103,7 +104,7 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
     if "tiktok" in targets:
         row = linked("tiktok", "video.upload", targets["tiktok"], data_dir=data_dir)
         tiktok = TikTokClient(access_token=row["access_token"], open_id=targets["tiktok"])
-        calls["tiktok"] = lambda: tiktok.send_video_draft(clip)
+        calls["tiktok"] = lambda: tiktok.send_video_draft(clip, on_initialized=tiktok_initialized)
     if "youtube" in targets:
         youtube, shared = upload_client()
         account = youtube.get_channel_profile()

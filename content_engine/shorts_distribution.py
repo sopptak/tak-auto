@@ -59,23 +59,37 @@ def open_review(ticket, secret, current):
     return draft
 
 
+def _upload_key(draft, platform):
+    identity = f"fanout:{platform}:{draft['targets'][platform]}:{draft['sha256']}"
+    return f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
+
+
 def dispatch_review(draft, clip, store, *, data_dir):
     # Production uses the same persistent database as the private YouTube flow.
-    calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir)
+    tiktok_request_id = None
+
+    def record_tiktok_request(request_id):
+        nonlocal tiktok_request_id
+        tiktok_request_id = request_id
+        store.record_upload_request(_upload_key(draft, "tiktok"), request_id)
+
+    calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir,
+                         tiktok_initialized=record_tiktok_request)
     results = {}
     for platform, call in calls.items():
-        identity = f"fanout:{platform}:{draft['targets'][platform]}:{draft['sha256']}"
-        key = f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
+        key = _upload_key(draft, platform)
         previous = store.claim_upload(key)
         if previous is not None:
             saved_id = previous.get("video_id")
-            results[platform] = {"state": "already_sent" if saved_id else "check_provider", "id": saved_id}
+            results[platform] = {"state": "already_sent" if saved_id else "check_provider",
+                                 "id": saved_id or previous.get("request_id")}
             continue
         try:
             remote_id = call()
         except (ValueError, OSError, RuntimeError):
             # The remote may have accepted this request. Keep the claim across restarts.
-            results[platform] = {"state": "check_provider", "id": None}
+            results[platform] = {"state": "check_provider",
+                                 "id": tiktok_request_id if platform == "tiktok" else None}
             continue
         store.complete_upload(key, remote_id)
         results[platform] = {"state": "inbox_draft" if platform == "tiktok" else "sent",

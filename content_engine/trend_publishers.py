@@ -14,6 +14,7 @@ from typing import Mapping
 from .publish_history import PublishHistory, PublishRecord
 from .publishing_queue import PermanentPublishError, PublishUncertainError
 from .social_oauth import OAuthTokenVault, SocialOAuthError
+from .social_oauth_storage import open_social_token_vault
 from .threads_publisher import ThreadsAPIError, ThreadsClient, ThreadsConfigurationError
 from .youtube_publisher import YouTubeAPIError, YouTubeClient, YouTubeConfigurationError
 from .instagram_publisher import InstagramAPIError, InstagramClient, InstagramConfigurationError
@@ -34,9 +35,9 @@ def _threads_client(*, data_dir: Path | None = None) -> ThreadsClient:
     encryption_key = os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", "").strip()
     if encryption_key:
         try:
-            vault = OAuthTokenVault(
+            vault = open_social_token_vault(
                 (data_dir or Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data")))) / "social_oauth_tokens.enc",
-                encryption_key,
+                encryption_key, disk_vault=OAuthTokenVault,
             )
             connection = vault.get("threads")
         except SocialOAuthError as error:
@@ -155,9 +156,9 @@ def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | N
     if not encryption_key:
         raise PermanentPublishError("Instagram 게시용 암호화 인증 저장소 설정이 없습니다.")
     try:
-        vault = OAuthTokenVault(
+        vault = open_social_token_vault(
             (data_dir or Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data")))) / "social_oauth_tokens.enc",
-            encryption_key,
+            encryption_key, disk_vault=OAuthTokenVault,
         )
         connection = vault.get("instagram_reels")
     except SocialOAuthError as error:
