@@ -1,9 +1,9 @@
-name: Daily news Shorts (private)
+name: Daily news Shorts review
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: "7 0 * * *"
+    - cron: "7 0 * * *" # 09:07 Asia/Seoul
 
 permissions:
   contents: read
@@ -15,9 +15,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 18
     env:
       TAK_AUTO_NEWS_VOICE: ko-KR-InJoonNeural
       TAK_AUTO_PUBLISHING_ENABLED: "false"
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Pin this run to its Korean calendar date
+      - name: Pin the Korean calendar date
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -44,54 +44,42 @@ jobs:
           with urlopen(request, timeout=20) as response:
               created = datetime.fromisoformat(json.load(response)["created_at"].replace("Z", "+00:00"))
           zone = ZoneInfo("Asia/Seoul")
-          now = datetime.now(zone)
-          if created.astimezone(zone).date() != now.date():
+          today = datetime.now(zone).date()
+          if created.astimezone(zone).date() != today:
               raise SystemExit("This run belongs to a different Korean calendar date.")
-          ready = now.date().isoformat() >= "2026-12-21"
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
-              print("NEWS_DATE=" + now.date().isoformat(), file=handle)
-              print("NEWS_READY=" + ("yes" if ready else "no"), file=handle)
-          if not ready:
-              print("Skipped: today's digest was already uploaded during verification. Automatic uploads start December 21 KST.")
+              print("NEWS_DATE=" + today.isoformat(), file=handle)
           PY
       - name: Install video dependencies
-        if: env.NEWS_READY == 'yes'
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-cjk
           python -m pip install -r requirements.txt edge-tts==7.4.0
-      - name: Upload or verify today's existing private news Short
+      - name: Prepare one video for approval
         run: |
-          if [ "$NEWS_READY" = "yes" ]; then
-            python scripts/run_daily_news_shorts.py --output-dir "$RUNNER_TEMP/tak-auto-news" --expected-date "$NEWS_DATE" > "$RUNNER_TEMP/news.json"
-          fi
+          python scripts/run_daily_news_shorts.py --count 5 --output-dir "$RUNNER_TEMP/tak-auto-news" --expected-date "$NEWS_DATE" > "$RUNNER_TEMP/news.json"
           python - <<'PY'
-          import json, os, sys
+          import json, os
           from pathlib import Path
           from urllib.error import HTTPError
           from urllib.parse import urlencode
           from urllib.request import Request, urlopen
 
           day = os.environ["NEWS_DATE"]
-          verify_existing = os.environ["NEWS_READY"] != "yes"
-          if verify_existing:
-              metadata = json.dumps({"date": day, "verify_previous": True})
-              media = b""
-          else:
-              result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "news.json").read_text())
-              if result["date"] != day or len(result["videos"]) != 1:
-                  raise SystemExit("Unexpected digest date or video count.")
-              video = Path(result["videos"][0]["path"])
-              _, _, description = video.with_suffix(".txt").read_text(encoding="utf-8").partition("\n")
-              metadata = json.dumps({"date": day, "description": description}, ensure_ascii=False)
-              media = video.read_bytes()
-          token_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&" + urlencode({"audience": "tak-auto-daily-news-private"})
-          token_request = Request(token_url, headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+          result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "news.json").read_text(encoding="utf-8"))
+          if result["date"] != day or not 5 <= result["articles"] <= 10 or len(result["videos"]) != 1:
+              raise SystemExit("Unexpected digest date, article count, or video count.")
+          video = Path(result["videos"][0]["path"])
+          if not 12 <= video.stat().st_size <= 12 * 1024 * 1024:
+              raise SystemExit("Prepared video is too large or incomplete.")
+          metadata = json.dumps({"date": day, "article_count": result["articles"]})
+          oidc_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&" + urlencode({"audience": "tak-auto-daily-news-review"})
+          token_request = Request(oidc_url, headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
           with urlopen(token_request, timeout=20) as response:
               token = json.load(response)["value"]
           request = Request(
-              "https://tak-auto-trend-factory.onrender.com/internal/daily-news/upload",
-              data=metadata.encode() + b"\n" + media,
+              "https://tak-auto-trend-factory.onrender.com/internal/daily-news/prepare",
+              data=metadata.encode() + b"\n" + video.read_bytes(),
               headers={"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream"},
               method="POST",
           )
@@ -99,12 +87,10 @@ jobs:
               with urlopen(request, timeout=240) as response:
                   receipt = json.load(response)
           except HTTPError as error:
-              print(f"Production upload request returned HTTP {error.code}. Check Studio before retrying.", file=sys.stderr)
-              raise SystemExit(1)
-          if receipt.get("visibility") != "private" or receipt.get("date") != day or not receipt.get("video_id"):
-              raise SystemExit("No verified private video receipt.")
-          print(json.dumps(receipt, ensure_ascii=False))
+              raise SystemExit(f"Dashboard staging returned HTTP {error.code}.") from None
+          if receipt.get("status") != "review_ready" or receipt.get("date") != day or not receipt.get("asset_id"):
+              raise SystemExit("No verified dashboard video receipt.")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              print(f"오늘의 1분뉴스 | {receipt['date']} KST", file=summary)
-              print(f"\n영상 ID: {receipt['video_id']} · 공개 상태: 비공개", file=summary)
+              print(f"오늘의 1분뉴스 | {day} KST", file=summary)
+              print(f"\n뉴스 {receipt['article_count']}건 · 영상 1편 · [대시보드 검토](https://tak-auto-trend-factory.onrender.com/#shorts-workspace)", file=summary)
           PY

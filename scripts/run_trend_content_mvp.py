@@ -42,6 +42,7 @@ from content_engine.publishing_connections import (
 from content_engine.postgres_draft_store import PostgresDraftStore
 from content_engine.postgres_queue_store import open_publishing_queue, queue_backend
 from content_engine.postgres_document_store import DocumentStoreError, PostgresDocumentStore
+from content_engine.daily_news_review import DailyNewsMediaAssets, DailyNewsReviewStore
 from content_engine.social_oauth_storage import open_social_token_vault
 from content_engine.publishing_queue import QueueError, QueueStoreError, queue_dashboard
 from content_engine.publishing_queue_audit import audit_queue_file, audit_queue_snapshot, queue_audit_page
@@ -451,12 +452,30 @@ def _oauth_vault() -> OAuthTokenVault:
 
 
 def _media_asset_store() -> MediaAssetStore:
-    return MediaAssetStore(
+    return DailyNewsMediaAssets(
         DATA_DIR,
         os.getenv("TAK_AUTO_MEDIA_SIGNING_KEY", ""),
         os.getenv("TAK_AUTO_PUBLIC_URL", ""),
         allow_private_without_key=True,
+        daily_store=_daily_news_review_store,
     )
+
+
+def _daily_news_review_store():
+    dsn = os.getenv("TAK_AUTO_DATA_DSN") or os.getenv("TAK_AUTO_QUEUE_DSN", "")
+    if not dsn:
+        return None
+    return DailyNewsReviewStore(
+        dsn, ssl_root_cert=os.getenv("TAK_AUTO_DATA_SSL_ROOT_CERT") or os.getenv("TAK_AUTO_QUEUE_SSL_ROOT_CERT") or "system",
+    )
+
+
+def _today_news_review():
+    try:
+        store = _daily_news_review_store()
+        return store.today(datetime.now(KST).date()) if store else None
+    except DocumentStoreError:
+        return None
 
 
 def _list_media_assets() -> list:
@@ -2248,7 +2267,7 @@ def _page(
     if distribution_configs is not None:
         from content_engine.shorts_distribution_page import controls_script, selection
 
-        picker = selection(media_assets, distribution_configs, _LOCAL_CSRF_TOKEN)
+        picker = selection(media_assets, distribution_configs, _LOCAL_CSRF_TOKEN, daily_news=_today_news_review())
         dashboard_panel = (
             '<aside class="dashboard-shorts" id="shorts-workspace" aria-labelledby="dashboard-shorts-title">'
             '<h2 id="dashboard-shorts-title">쇼츠 배포 검토</h2>'
@@ -3503,7 +3522,12 @@ def create_handler():
                 self._handle_shorts_distribution(request_path.endswith("/approve"))
                 return
             if request_path == "/internal/daily-news/upload":
-                self._handle_scheduled_news_upload()
+                self.close_connection = True
+                self._respond('{"error":"Automatic publishing is retired; use the review preparation endpoint."}',
+                              410, "application/json; charset=utf-8")
+                return
+            if request_path == "/internal/daily-news/prepare":
+                self._handle_scheduled_news_prepare()
                 return
             if request_path in {"/youtube-shorts/review", "/youtube-shorts/approve"}:
                 self._handle_youtube_shorts(request_path == "/youtube-shorts/approve")
@@ -3605,7 +3629,8 @@ def create_handler():
         def _shorts_distribution_selection(self, message="", status=200):
             from content_engine.shorts_distribution_page import selection
 
-            body = selection(_list_media_assets(), self._shorts_distribution_configs(), _LOCAL_CSRF_TOKEN, message)
+            body = selection(_list_media_assets(), self._shorts_distribution_configs(), _LOCAL_CSRF_TOKEN, message,
+                             daily_news=_today_news_review())
             self._shorts_distribution_response(body, status=status)
 
         def _handle_shorts_distribution(self, approve):
@@ -3650,8 +3675,19 @@ def create_handler():
 
             try:
                 if not approve:
-                    asset = _media_asset_store().get_asset(field("asset"))
                     mode = field("mode") or "selected"
+                    if mode == "daily_public":
+                        daily = _today_news_review()
+                        if not daily or daily["asset_id"] != field("asset"):
+                            raise ValueError("오늘 날짜의 뉴스 쇼츠를 다시 불러오세요.")
+                        asset = _media_asset_store().get_asset(daily["asset_id"])
+                        draft, ticket = prepare_review(
+                            asset, ["tiktok"], configs, daily["title"], daily["caption"],
+                            _LOCAL_CSRF_TOKEN.encode(), mode="daily_public",
+                        )
+                        self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
+                        return
+                    asset = _media_asset_store().get_asset(field("asset"))
                     if mode in {"tiktok_status", "tiktok_resume", "tiktok_replacement"}:
                         if "tiktok" not in configs:
                             raise ValueError("상태를 확인하려면 초안을 전송한 TikTok 계정을 연결하세요.")
@@ -3692,29 +3728,30 @@ def create_handler():
             except (DocumentStoreError, SocialOAuthError, RuntimeError, OSError):
                 self._shorts_distribution_selection("전송 환경 또는 결과를 확인할 수 없습니다. 재전송 전 각 계정을 확인하세요.", 503)
 
-        def _handle_scheduled_news_upload(self):
-            from content_engine.scheduled_news_upload import authorize_workflow, upload_scheduled_news
+        def _handle_scheduled_news_prepare(self):
+            from content_engine.daily_news_review import prepare_scheduled_news
+            from content_engine.scheduled_news_upload import REVIEW_AUDIENCE, authorize_workflow
 
             def respond(payload, status):
                 self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
 
             self.close_connection = True
-            if not authorize_workflow(self.headers.get("Authorization", "")):
+            if not authorize_workflow(self.headers.get("Authorization", ""), audience=REVIEW_AUDIENCE):
                 respond({"error": "GitHub workflow authorization required."}, 403)
                 return
             if self.headers.get("Content-Type") != "application/octet-stream":
                 respond({"error": "Expected binary news upload."}, 415)
                 return
             try:
-                result = upload_scheduled_news(
-                    self.rfile, _request_body_content_length(self.headers), _youtube_channel_vault(),
-                    os.getenv("YOUTUBE_OAUTH_CLIENT_ID", ""), os.getenv("YOUTUBE_OAUTH_CLIENT_SECRET", ""),
-                )
+                store = _daily_news_review_store()
+                if store is None:
+                    raise DocumentStoreError("Daily news review storage is unavailable.")
+                result = prepare_scheduled_news(self.rfile, _request_body_content_length(self.headers), store)
             except (ValueError, UnicodeError) as error:
                 respond({"error": str(error)}, 400)
                 return
-            except (YouTubeAPIError, DocumentStoreError, SocialOAuthError, OSError):
-                respond({"error": "Upload or privacy verification incomplete. Check YouTube Studio before retrying."}, 503)
+            except (DocumentStoreError, OSError):
+                respond({"error": "Could not save the daily news review."}, 503)
                 return
             respond(result, 200)
 

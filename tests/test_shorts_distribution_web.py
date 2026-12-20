@@ -53,6 +53,23 @@ class DistributionWebTests(TestCase):
         for entry in ("YouTube", "Threads", "Instagram", "TikTok", "비공개", "초안", 'name="confirm"'):
             self.assertIn(entry, html)
 
+    def test_daily_review_requires_same_day_asset_and_includes_all_four_targets(self):
+        daily = {"asset_id": self.asset.asset_id, "date": "2026-12-20", "title": "오늘의 1분뉴스 | 2026-12-20",
+                 "article_count": 5, "caption": "12월 20일 주요 뉴스 5건"}
+        with patch.object(web, "_today_news_review", return_value=daily), \
+                patch("content_engine.shorts_distribution.dispatch_review") as send:
+            request = self.handler(asset="test-asset", mode="daily_public")
+            request._handle_shorts_distribution(approve=False)
+            html = request._shorts_distribution_response.call_args.args[0]
+            self.assertIn("일괄 공개 게시 승인", html)
+            for platform in ("YouTube", "Threads", "Instagram", "TikTok"):
+                self.assertIn(platform, html)
+            self.assertIn("받은편지함 초안", html)
+            request = self.handler(asset="other", mode="daily_public")
+            request._handle_shorts_distribution(approve=False)
+            self.assertEqual(request._shorts_distribution_selection.call_args.args[1], 400)
+            send.assert_not_called()
+
     def test_public_review_selects_only_the_three_public_destinations(self):
         handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", mode="public")
         with patch("content_engine.shorts_distribution.dispatch_review") as send:

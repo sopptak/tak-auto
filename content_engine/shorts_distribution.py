@@ -40,8 +40,8 @@ def review_targets(connections):
 
 
 def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id=""):
-    if mode == "public":
-        include_tiktok = "tiktok" in selected
+    if mode in {"public", "daily_public"}:
+        include_tiktok = mode == "daily_public" or "tiktok" in selected
         selected = [*PUBLIC_PLATFORMS, *(("tiktok",) if include_tiktok else ())]
         if any(key not in configs for key in selected):
             raise ValueError("일괄 배포에 필요한 연결 계정과 전송 권한을 확인하세요.")
@@ -195,7 +195,7 @@ def dispatch_review(draft, clip, store, *, data_dir):
         encrypted_url = cipher.encrypt(upload_url.encode("utf-8")).decode("ascii")
         store.record_upload_request(_upload_key(draft, "tiktok"), request_id, encrypted_url, tiktok_lease)
 
-    public = draft.get("mode") == "public"
+    public = draft.get("mode") in {"public", "daily_public"}
     calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir,
                          tiktok_initialized=record_tiktok_request, public=public)
 

@@ -97,7 +97,23 @@ button:disabled{{opacity:.5}}video{{display:block;max-height:52vh;max-width:100%
 <h1>쇼츠 배포 검토</h1><div data-shorts-workspace>{body}</div><footer>{POLICY_LINKS}</footer></main>{controls_script(nonce)}</html>'''
 
 
-def selection(assets, configs, csrf, message=""):
+def _daily_news_card(daily_news, configs, csrf):
+    if not daily_news:
+        return "<section><h2>오늘의 1분뉴스</h2><p>아직 오늘의 검토 영상이 없습니다. 한국시간 오전 9시 7분에 준비를 시작합니다.</p></section>"
+    missing = [label for key, label in LABELS.items() if key not in configs]
+    if missing:
+        action = f'<p>연결이 필요한 계정 · {escape(", ".join(missing))}</p>'
+    else:
+        action = f'''<form action="/shorts-distribution/review" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<input type="hidden" name="asset" value="{escape(daily_news["asset_id"], quote=True)}">
+<button type="submit" name="mode" value="daily_public">오늘 뉴스 배포 검토</button></form>'''
+    return f'''<section><h2>{escape(daily_news["title"])}</h2>
+<p>뉴스 {daily_news["article_count"]}건 · 영상 1편 · 검토 가능</p>
+<p>YouTube·Threads·Instagram 게시 및 TikTok 초안 전송</p>{action}</section>'''
+
+
+def selection(assets, configs, csrf, message="", *, daily_news=None):
     items = ['<option value="">등록된 MP4를 선택하세요</option>']
     items.extend(f'<option value="{escape(asset.asset_id, quote=True)}">{escape(asset.filename)}</option>'
                  for asset in assets)
@@ -112,7 +128,7 @@ def selection(assets, configs, csrf, message=""):
                           ' <small>계정 연결 또는 전송 권한 필요</small></label>')
     notice = f'<p role="alert">{escape(message)}</p>' if message else ""
     public_disabled = "" if all(key in configs for key in PUBLIC_PLATFORMS) else " disabled"
-    return f'''{notice}<details>
+    return f'''{notice}{_daily_news_card(daily_news, configs, csrf)}<details>
 <summary>쇼츠 배포 사용법</summary>
 <ol>
 <li><b>영상 등록</b>에서 100MB 이하 MP4를 등록하고 제목과 설명을 입력합니다.</li>
@@ -136,8 +152,10 @@ def selection(assets, configs, csrf, message=""):
 
 
 def confirmation(draft, ticket, csrf):
-    public = draft.get("mode") == "public"
+    public = draft.get("mode") in {"public", "daily_public"}
     modes = {**MODES, "youtube": "새 영상 공개 업로드 또는 기존 영상 공개 전환"} if public else MODES
+    if draft.get("mode") == "daily_public":
+        modes["youtube"] = "검토 영상 공개 업로드"
     label = "일괄 공개 게시 승인" if public else "선택한 플랫폼 승인 및 전송"
     replacement = ""
     if draft.get("tiktok_replacement_id"):

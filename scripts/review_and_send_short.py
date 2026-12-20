@@ -111,8 +111,9 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
         account = youtube.get_channel_profile()
         if account.channel_id != targets["youtube"]:
             raise ValueError("YouTube 연결 채널이 검토한 채널과 다릅니다.")
-        key = (daily_news_upload_key(account.channel_id, manifest["title"])
-               or f"fanout-youtube:{account.channel_id}:{manifest['sha256']}")
+        key = f"fanout-youtube:{account.channel_id}:{manifest['sha256']}"
+        if manifest.get("mode") != "daily_public":
+            key = daily_news_upload_key(account.channel_id, manifest["title"]) or key
         def send_youtube(existing_video_id=None):
             if existing_video_id is not None:
                 return youtube.make_video_public(existing_video_id, account.channel_id)

@@ -13,6 +13,7 @@ from scripts.run_daily_news_shorts import upload_one
 
 ISSUER = "https://token.actions.githubusercontent.com"
 AUDIENCE = "tak-auto-daily-news-private"
+REVIEW_AUDIENCE = "tak-auto-daily-news-review"
 WORKFLOW = "sopptak/tak-auto/.github/workflows/daily-private-news-shorts.yml@refs/heads/main"
 KST = ZoneInfo("Asia/Seoul")
 FIRST_UPLOAD_DAY = "2026-12-21"
@@ -20,13 +21,13 @@ OPERATING_CHANNEL = "공인중개사 *합격중개사*"
 KEYS = jwt.PyJWKClient(ISSUER + "/.well-known/jwks", timeout=8)
 
 
-def authorize_workflow(header):
+def authorize_workflow(header, *, audience=AUDIENCE):
     prefix, _, token = header.partition(" ")
     if prefix.lower() != "bearer" or not token or len(token) > 12000:
         return False
     try:
         key = KEYS.get_signing_key_from_jwt(token)
-        claims = jwt.decode(token, key.key, algorithms=["RS256"], audience=AUDIENCE, issuer=ISSUER,
+        claims = jwt.decode(token, key.key, algorithms=["RS256"], audience=audience, issuer=ISSUER,
                             options={"require": ["exp", "iat", "nbf"]})
     except jwt.PyJWTError:
         return False
