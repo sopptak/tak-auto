@@ -139,13 +139,17 @@ def confirmation(draft, ticket, csrf):
     public = draft.get("mode") == "public"
     modes = {**MODES, "youtube": "새 영상 공개 업로드 또는 기존 영상 공개 전환"} if public else MODES
     label = "일괄 공개 게시 승인" if public else "선택한 플랫폼 승인 및 전송"
+    replacement = ""
+    if draft.get("tiktok_replacement_id"):
+        label = "TikTok 새 접수 1건 승인"
+        replacement = f'<p>기존 접수 {escape(draft["tiktok_replacement_id"])}을 유지하고 이 영상의 TikTok 초안을 한 건 새로 접수합니다.</p>'
     items = "".join(f'<li><b>{LABELS[key]}</b> · {escape(account["name"])}'
                     f'<small>{escape(modes[key])}</small></li>'
                     for key, account in draft["accounts"].items())
     url = f'/shorts-distribution/media/{quote(draft["asset_id"], safe="")}'
     return f'''<section><h2>{escape(draft["title"])}</h2>
 <p>{escape(draft["filename"])}</p><video controls preload="metadata" src="{url}"></video>
-<p>{escape(draft["caption"]).replace(chr(10), "<br>")}</p><ul>{items}</ul></section>
+<p>{escape(draft["caption"]).replace(chr(10), "<br>")}</p><ul>{items}</ul>{replacement}</section>
 <form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
@@ -177,9 +181,18 @@ def _tiktok_status_form(asset_id, csrf, *, can_resume=False):
 
 def tiktok_status(asset, result, csrf):
     missing = "<p>이전 접수에 업로드 주소가 저장되지 않아 이어 보낼 수 없습니다.</p>" if result.get("session_missing") else ""
+    replacement = ""
+    if result.get("can_replace"):
+        replacement = f'''<form action="/shorts-distribution/review" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<input type="hidden" name="asset" value="{escape(asset.asset_id, quote=True)}">
+<label for="tiktok-replacement-title">새 접수 제목</label>
+<input id="tiktok-replacement-title" name="title" maxlength="100" required>
+<button type="submit" name="mode" value="tiktok_replacement">TikTok 새 접수 검토</button></form>'''
     return f'''<section><h2>TikTok 초안 상태</h2>
 <p>{escape(asset.filename)}</p><p role="status">{_result_text(result)}</p>
-{missing}{_tiktok_status_form(asset.asset_id, csrf, can_resume=result.get('can_resume', False))}</section>
+{missing}{_tiktok_status_form(asset.asset_id, csrf, can_resume=result.get('can_resume', False))}
+{replacement}</section>
 <a href="/#shorts-workspace">쇼츠 배포 검토로 돌아가기</a>'''
 
 

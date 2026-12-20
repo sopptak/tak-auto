@@ -38,7 +38,7 @@ def review_targets(connections):
     return targets
 
 
-def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected"):
+def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id=""):
     if mode == "public":
         include_tiktok = "tiktok" in selected
         selected = [*PUBLIC_PLATFORMS, *(("tiktok",) if include_tiktok else ())]
@@ -48,6 +48,8 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
         raise ValueError("지원하지 않는 배포 방식입니다.")
     if not selected or len(selected) != len(set(selected)) or any(key not in configs for key in selected):
         raise ValueError("연결과 권한이 확인된 계정을 선택하세요.")
+    if replacement_id and (mode != "selected" or selected != ["tiktok"]):
+        raise ValueError("새 접수는 TikTok 초안 한 건만 검토할 수 있습니다.")
     approved = {key: configs[key] for key in selected}
     if not title.strip() or len(title) > 100:
         raise ValueError("제목을 1~100자로 입력하세요.")
@@ -57,6 +59,8 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
     draft.pop("video")
     draft["accounts"] = approved
     draft["mode"] = mode
+    if replacement_id:
+        draft["tiktok_replacement_id"] = replacement_id
     now = datetime.now(timezone.utc)
     ticket = jwt.encode({"aud": PURPOSE, "iat": now, "exp": now + timedelta(minutes=15),
                          "draft": draft}, secret, algorithm="HS256")
@@ -76,7 +80,14 @@ def open_review(ticket, secret, current):
 
 def _upload_key(draft, platform):
     identity = f"fanout:{platform}:{draft['targets'][platform]}:{draft['sha256']}"
+    if platform == "tiktok" and draft.get("tiktok_replacement_id"):
+        identity += f":replacement:{draft['tiktok_replacement_id']}"
     return f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
+
+
+def _tiktok_replacement_allowed(previous, result):
+    return (not previous.get("encrypted_upload_url") and not previous.get("video_id")
+            and result.uploaded_bytes == 0 and result.status == "PROCESSING_UPLOAD")
 
 
 def lookup_tiktok_draft(asset, account, store, *, data_dir, resume=False):
@@ -86,6 +97,12 @@ def lookup_tiktok_draft(asset, account, store, *, data_dir, resume=False):
     previous = store.read_upload(key)
     if previous is None:
         return {"state": "no_attempt"}
+    replacement = None
+    if previous.get("request_id") and not previous.get("encrypted_upload_url") and not previous.get("video_id"):
+        replacement_key = _upload_key({**identity, "tiktok_replacement_id": previous["request_id"]}, "tiktok")
+        replacement = store.read_upload(replacement_key)
+        if replacement is not None:
+            key, previous = replacement_key, replacement
     request_id = previous.get("request_id") or previous.get("video_id")
     if previous.get("status") == "uploaded" and previous.get("video_id"):
         return {"state": "inbox_draft", "id": request_id}
@@ -138,7 +155,22 @@ def lookup_tiktok_draft(asset, account, store, *, data_dir, resume=False):
         status["can_resume"] = True
     elif result.status == "PROCESSING_UPLOAD" and result.uploaded_bytes is not None and not encrypted_url:
         status["session_missing"] = True
+    if replacement is None and _tiktok_replacement_allowed(previous, result):
+        status["can_replace"] = True
     return status
+
+
+def _verify_tiktok_replacement(draft, store, *, data_dir):
+    account = draft["accounts"]["tiktok"]
+    base = {key: value for key, value in draft.items() if key != "tiktok_replacement_id"}
+    old = store.read_upload(_upload_key(base, "tiktok"))
+    request_id = draft["tiktok_replacement_id"]
+    if not old or old.get("request_id") != request_id:
+        raise ValueError("기존 TikTok 접수 기록이 변경됐습니다. 다시 검토하세요.")
+    row = linked("tiktok", "video.upload", account["id"], data_dir=data_dir)
+    client = TikTokClient(access_token=row["access_token"], open_id=account["id"])
+    if not _tiktok_replacement_allowed(old, client.get_draft_status(request_id)):
+        raise ValueError("기존 접수가 0바이트의 복구 불가 상태인지 확인할 수 없습니다.")
 
 
 def dispatch_review(draft, clip, store, *, data_dir):
@@ -159,6 +191,8 @@ def dispatch_review(draft, clip, store, *, data_dir):
 
     def send(platform, call):
         key = _upload_key(draft, platform)
+        if platform == "tiktok" and draft.get("tiktok_replacement_id") and store.read_upload(key) is None:
+            _verify_tiktok_replacement(draft, store, data_dir=data_dir)
         previous = store.claim_upload(key)
         if (platform == "tiktok" and previous and previous.get("tiktok_error") == "access_token_invalid"
                 and not previous.get("request_id") and not previous.get("video_id")):

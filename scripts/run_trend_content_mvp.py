@@ -3651,18 +3651,28 @@ def create_handler():
             try:
                 if not approve:
                     asset = _media_asset_store().get_asset(field("asset"))
-                    if field("mode") in {"tiktok_status", "tiktok_resume"}:
+                    mode = field("mode") or "selected"
+                    if mode in {"tiktok_status", "tiktok_resume", "tiktok_replacement"}:
                         if "tiktok" not in configs:
                             raise ValueError("상태를 확인하려면 초안을 전송한 TikTok 계정을 연결하세요.")
                         result = lookup_tiktok_draft(
                             asset, configs["tiktok"], _youtube_channel_vault().store, data_dir=DATA_DIR,
-                            resume=field("mode") == "tiktok_resume",
+                            resume=mode == "tiktok_resume",
                         )
-                        self._shorts_distribution_response(tiktok_status(asset, result, _LOCAL_CSRF_TOKEN))
+                        if mode != "tiktok_replacement":
+                            self._shorts_distribution_response(tiktok_status(asset, result, _LOCAL_CSRF_TOKEN))
+                            return
+                        if not result.get("can_replace"):
+                            raise ValueError("0바이트의 복구 불가 접수만 새로 검토할 수 있습니다.")
+                        draft, ticket = prepare_review(
+                            asset, ["tiktok"], configs, field("title").strip(), "",
+                            _LOCAL_CSRF_TOKEN.encode(), replacement_id=result["id"],
+                        )
+                        self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                         return
                     draft, ticket = prepare_review(
                         asset, form.get("target", []), configs, field("title").strip(),
-                        field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=field("mode") or "selected",
+                        field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=mode,
                     )
                     self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                     return

@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
-from content_engine.shorts_distribution import dispatch_review, lookup_tiktok_draft, open_review, prepare_review, review_targets
+from content_engine.shorts_distribution import _upload_key, dispatch_review, lookup_tiktok_draft, open_review, prepare_review, review_targets
 from scripts import run_trend_content_mvp as web
 
 
@@ -94,6 +94,8 @@ class DistributionWebTests(TestCase):
 
         store = Mock()
         target = self.targets["tiktok"]
+        original, _ = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", b"x" * 32)
+        store.read_upload.side_effect = lambda key: store.read_upload.return_value if key == _upload_key(original, "tiktok") else None
         store.read_upload.return_value = {"status": "uploading"}
         with patch("content_engine.shorts_distribution.TikTokClient") as client, \
                 patch("content_engine.shorts_distribution.linked", return_value={"access_token": "token"}):
@@ -118,6 +120,8 @@ class DistributionWebTests(TestCase):
         url = "https://open-upload.tiktokapis.com/video/?upload_token=private"
         store = Mock()
         store.read_upload.return_value = {"status": "uploading", "request_id": "v_inbox_file~v2.1"}
+        original, _ = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", b"x" * 32)
+        store.read_upload.side_effect = lambda key: store.read_upload.return_value if key == _upload_key(original, "tiktok") else None
         target = self.targets["tiktok"]
         with patch("content_engine.shorts_distribution.TikTokClient") as client, \
                 patch("content_engine.shorts_distribution._fernet", return_value=cipher), \
@@ -138,6 +142,35 @@ class DistributionWebTests(TestCase):
         store.claim_upload.assert_not_called()
         claim_key, _, lease_id = store.claim_tiktok_transfer.call_args.args
         store.release_tiktok_transfer.assert_called_once_with(claim_key, lease_id)
+
+    def test_zero_byte_replacement_does_not_change_old_receipt_or_send_twice(self):
+        from content_engine.tiktok_publisher import TikTokDraftStatus
+
+        original, _ = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", b"x" * 32)
+        replacement, _ = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", b"x" * 32,
+                                        replacement_id="old-id")
+        old_key = _upload_key(original, "tiktok")
+        new_key = _upload_key(replacement, "tiktok")
+        self.assertNotEqual(old_key, new_key)
+        old_receipt = {"status": "uploading", "request_id": "old-id"}
+        records = {old_key: old_receipt.copy()}
+        store = Mock()
+        store.read_upload.side_effect = records.get
+        store.claim_upload.side_effect = records.get
+        store.complete_upload.side_effect = lambda key, remote_id: records.update(
+            {key: {"status": "uploaded", "video_id": remote_id}}
+        )
+        send = Mock(return_value="new-id")
+        with patch("content_engine.shorts_distribution.destinations", return_value={"tiktok": send}), \
+                patch("content_engine.shorts_distribution.linked", return_value={"access_token": "token"}), \
+                patch("content_engine.shorts_distribution.TikTokClient") as client:
+            client.return_value.get_draft_status.return_value = TikTokDraftStatus("PROCESSING_UPLOAD", uploaded_bytes=0)
+            first = dispatch_review(replacement, self.asset.path, store, data_dir=self.asset.path.parent)
+            repeat = dispatch_review(replacement, self.asset.path, store, data_dir=self.asset.path.parent)
+            latest = lookup_tiktok_draft(self.asset, self.targets["tiktok"], store, data_dir=self.asset.path.parent)
+        self.assertEqual(records[old_key], old_receipt)
+        self.assertEqual((first["tiktok"]["id"], repeat["tiktok"]["id"], latest["id"]), ("new-id", "new-id", "new-id"))
+        send.assert_called_once_with()
 
     def test_tiktok_dispatch_persists_provider_failure_without_releasing_the_claim(self):
         from cryptography.fernet import Fernet
