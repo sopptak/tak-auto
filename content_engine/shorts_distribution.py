@@ -5,7 +5,9 @@ from hashlib import sha256
 
 import jwt
 
-from scripts.review_and_send_short import MODES, destinations, print_review
+from scripts.review_and_send_short import MODES, destinations, digest, linked, print_review
+
+from .tiktok_publisher import TikTokAPIError, TikTokClient, TikTokPublishRejectedError
 
 PURPOSE = "tak-auto-shorts-distribution"
 PROVIDERS = {"youtube": "youtube_shorts", "threads": "threads",
@@ -74,6 +76,31 @@ def _upload_key(draft, platform):
     return f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
 
 
+def lookup_tiktok_draft(asset, account, store, *, data_dir):
+    """Find the existing attempt by account and video content, without claiming an upload."""
+    identity = {"targets": {"tiktok": account["id"]}, "sha256": digest(asset.path)}
+    previous = store.read_upload(_upload_key(identity, "tiktok"))
+    if previous is None:
+        return {"state": "no_attempt"}
+    request_id = previous.get("request_id") or previous.get("video_id")
+    if previous.get("status") == "uploaded" and previous.get("video_id"):
+        return {"state": "inbox_draft", "id": request_id}
+    if previous.get("tiktok_failed"):
+        return {"state": "failed", "id": request_id, "reason": previous.get("tiktok_error")}
+    if not request_id:
+        return {"state": "missing_request_id", "reason": previous.get("tiktok_error")}
+
+    row = linked("tiktok", "video.upload", account["id"], data_dir=data_dir)
+    client = TikTokClient(access_token=row["access_token"], open_id=account["id"])
+    try:
+        status, reason = client.get_draft_status(request_id)
+    except TikTokAPIError as error:
+        return {"state": "check_provider", "id": request_id, "reason": error.code}
+    states = {"SEND_TO_USER_INBOX": "inbox_draft", "PUBLISH_COMPLETE": "posted_in_app",
+              "FAILED": "failed", "PROCESSING_UPLOAD": "processing", "PROCESSING_DOWNLOAD": "processing"}
+    return {"state": states[status], "id": request_id, "reason": reason}
+
+
 def dispatch_review(draft, clip, store, *, data_dir):
     # Production uses the same persistent database as the private YouTube flow.
     tiktok_request_id = None
@@ -102,6 +129,12 @@ def dispatch_review(draft, clip, store, *, data_dir):
                     "id": saved_id or previous.get("request_id")}
         try:
             remote_id = call()
+        except TikTokAPIError as error:
+            failed = platform == "tiktok" and isinstance(error, TikTokPublishRejectedError)
+            if platform == "tiktok" and (error.code or failed):
+                store.record_upload_failure(key, error.code, confirmed=failed)
+            return {"state": "failed" if failed else "check_provider", "id": tiktok_request_id,
+                    "reason": error.code}
         except (ValueError, OSError, RuntimeError):
             # The remote may have accepted this request. Keep the claim across restarts.
             return {"state": "check_provider",

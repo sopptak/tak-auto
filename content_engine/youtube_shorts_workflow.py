@@ -68,6 +68,9 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
                 "select payload from tak_auto_private.youtube_shorts_state where key = %s", (key,),
             ).fetchone()[0]
 
+    def read_upload(self, key: str):
+        return self._read_state(self._upload_db_key(key))
+
     def complete_upload(self, key: str, video_id: str):
         key = self._upload_db_key(key)
         with self._connection() as connection:
@@ -85,6 +88,15 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
                    set payload = payload || jsonb_build_object('request_id', %s::text), updated_at = now()
                    where key = %s and payload ->> 'status' = 'uploading'""",
                 (request_id, key),
+            )
+
+    def record_upload_failure(self, key: str, code: str, *, confirmed: bool):
+        with self._connection() as connection:
+            connection.execute(
+                """update tak_auto_private.youtube_shorts_state
+                   set payload = payload || jsonb_build_object('tiktok_error', %s::text, 'tiktok_failed', %s::boolean)
+                   where key = %s and payload ->> 'status' = 'uploading'""",
+                (code, confirmed, self._upload_db_key(key)),
             )
 
 

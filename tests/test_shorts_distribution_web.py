@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
-from content_engine.shorts_distribution import dispatch_review, open_review, prepare_review, review_targets
+from content_engine.shorts_distribution import dispatch_review, lookup_tiktok_draft, open_review, prepare_review, review_targets
 from scripts import run_trend_content_mvp as web
 
 
@@ -75,6 +75,57 @@ class DistributionWebTests(TestCase):
         handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", mode="public")
         handler._handle_shorts_distribution(approve=False)
         self.assertEqual(handler._shorts_distribution_selection.call_args.args[1], 400)
+
+    def test_tiktok_status_mode_never_opens_the_dispatch_path(self):
+        handler = self.handler(asset="test-asset", mode="tiktok_status")
+        with patch.object(web, "_youtube_channel_vault"), \
+                patch("content_engine.shorts_distribution.lookup_tiktok_draft",
+                      return_value={"state": "missing_request_id"}) as lookup, \
+                patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler._handle_shorts_distribution(approve=False)
+        lookup.assert_called_once()
+        send.assert_not_called()
+        html = handler._shorts_distribution_response.call_args.args[0]
+        self.assertIn("접수 ID가 없어 도착 확인 불가", html)
+        self.assertNotIn("/shorts-distribution/approve", html)
+
+    def test_tiktok_status_checks_the_original_request_without_claiming_or_uploading(self):
+        store = Mock()
+        target = self.targets["tiktok"]
+        store.read_upload.return_value = {"status": "uploading"}
+        with patch("content_engine.shorts_distribution.TikTokClient") as client, \
+                patch("content_engine.shorts_distribution.linked", return_value={"access_token": "token"}):
+            result = lookup_tiktok_draft(self.asset, target, store, data_dir=self.asset.path.parent)
+            self.assertEqual(result["state"], "missing_request_id")
+            client.assert_not_called()
+            store.read_upload.return_value["request_id"] = "v_inbox_file~v2.1"
+            client.return_value.get_draft_status.return_value = ("FAILED", "duration_check_failed")
+            result = lookup_tiktok_draft(self.asset, target, store, data_dir=self.asset.path.parent)
+            self.assertEqual(result, {"state": "failed", "id": "v_inbox_file~v2.1", "reason": "duration_check_failed"})
+            client.return_value.get_draft_status.assert_called_once_with("v_inbox_file~v2.1")
+            client.return_value.send_video_draft.assert_not_called()
+        store.claim_upload.assert_not_called()
+
+    def test_tiktok_dispatch_persists_provider_failure_without_releasing_the_claim(self):
+        from content_engine.tiktok_publisher import TikTokPublishRejectedError
+
+        draft, _ = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", b"x" * 32)
+        store = Mock()
+        store.claim_upload.return_value = None
+
+        def target(*args, tiktok_initialized, **kwargs):
+            def send():
+                tiktok_initialized("v_inbox_file~v2.1")
+                raise TikTokPublishRejectedError("failed", code="file_format_check_failed")
+            return {"tiktok": send}
+
+        with patch("content_engine.shorts_distribution.destinations", side_effect=target):
+            result = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+        key = store.claim_upload.call_args.args[0]
+        store.record_upload_request.assert_called_once_with(key, "v_inbox_file~v2.1")
+        store.record_upload_failure.assert_called_once_with(key, "file_format_check_failed", confirmed=True)
+        store.complete_upload.assert_not_called()
+        self.assertEqual(result["tiktok"]["state"], "failed")
 
     def test_public_dispatch_checks_existing_youtube_and_starts_new_posts_in_parallel(self):
         from threading import Barrier

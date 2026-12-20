@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import json
 from math import ceil
 from pathlib import Path
+import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -37,6 +38,9 @@ class TikTokConfigurationError(ValueError):
 class TikTokAPIError(RuntimeError):
     """TikTok API or media transfer failure."""
 
+    def __init__(self, message: str, *, code: str = ""):
+        super().__init__(message)
+        self.code = code if re.fullmatch(r"[a-z0-9_]{1,80}", code) else ""
 
 class TikTokPublishRejectedError(TikTokAPIError):
     """TikTok confirmed that the requested post failed."""
@@ -70,7 +74,16 @@ def _json_request(method: str, url: str, *, access_token: str,
         with build_opener(_NoRedirectHandler()).open(request, timeout=timeout_seconds) as response:
             raw = response.read(1_000_001)
     except HTTPError as error:
-        raise TikTokAPIError(f"TikTok API 요청 실패 (HTTP {error.code}).") from None
+        code = f"http_{error.code}"
+        with error:
+            try:
+                details = json.loads(error.read(4096))
+                provider_error = details.get("error") if isinstance(details, dict) else None
+                if isinstance(provider_error, dict):
+                    code = str(provider_error.get("code") or code)
+            except (OSError, ValueError):
+                pass
+        raise TikTokAPIError(f"TikTok API 요청 실패 (HTTP {error.code}).", code=code) from None
     except (URLError, TimeoutError, OSError):
         raise TikTokAPIError("TikTok API 통신 결과를 확인할 수 없습니다.") from None
     if len(raw) > 1_000_000:
@@ -83,7 +96,8 @@ def _json_request(method: str, url: str, *, access_token: str,
         raise TikTokAPIError("TikTok API 응답 형식이 올바르지 않습니다.")
     error = result.get("error")
     if isinstance(error, dict) and str(error.get("code") or "") != "ok":
-        raise TikTokAPIError("TikTok이 요청을 거부했습니다. 앱 승인, 계정 권한, 영상 정보를 확인하세요.")
+        raise TikTokAPIError("TikTok이 요청을 거부했습니다. 앱 승인, 계정 권한, 영상 정보를 확인하세요.",
+                            code=str(error.get("code") or ""))
     return result
 
 
@@ -194,6 +208,24 @@ class TikTokClient:
         if offset != size:
             raise ValueError("TikTok 영상 전송 길이가 원본 파일 크기와 일치하지 않습니다.")
 
+    def get_draft_status(self, publish_id: str) -> tuple[str, str]:
+        """Read the provider status of an existing inbox upload."""
+        if not re.fullmatch(r"[A-Za-z0-9_.~-]{1,64}", publish_id):
+            raise ValueError("TikTok 초안 접수 ID가 올바르지 않습니다.")
+        response = self.json_transport(
+            "POST", self._api("/v2/post/publish/status/fetch/"),
+            access_token=self.access_token, timeout_seconds=self.timeout_seconds, body={"publish_id": publish_id},
+        )
+        data = response.get("data")
+        if not isinstance(data, Mapping):
+            raise TikTokAPIError("TikTok 초안 상태 응답을 해석할 수 없습니다.")
+        status = str(data.get("status") or "")
+        if status not in {"PROCESSING_UPLOAD", "PROCESSING_DOWNLOAD", "SEND_TO_USER_INBOX",
+                          "PUBLISH_COMPLETE", "FAILED"}:
+            raise TikTokAPIError("TikTok 초안 상태를 확인할 수 없습니다.")
+        reason = str(data.get("fail_reason") or "")
+        return status, reason if status == "FAILED" and re.fullmatch(r"[a-z0-9_]{1,80}", reason) else ""
+
     def send_video_draft(self, video_path: Path | str, *, poll_attempts: int = 12,
                          on_initialized: Callable[[str], None] | None = None) -> str:
         """Send an MP4 to the TikTok inbox for the account owner to review and post."""
@@ -219,15 +251,11 @@ class TikTokClient:
             on_initialized(publish_id)
         self._upload_file(path, str(data["upload_url"]))
         for attempt in range(poll_attempts):
-            response = self.json_transport(
-                "POST", self._api("/v2/post/publish/status/fetch/"),
-                access_token=self.access_token, timeout_seconds=self.timeout_seconds, body={"publish_id": publish_id},
-            )
-            status = (response.get("data") or {}).get("status")
-            if status == "SEND_TO_USER_INBOX":
+            status, reason = self.get_draft_status(publish_id)
+            if status in {"SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"}:
                 return publish_id
-            if status != "PROCESSING_UPLOAD":
-                raise TikTokAPIError(f"TikTok 초안 전송 결과 확인 필요. 접수 ID: {publish_id}")
+            if status == "FAILED":
+                raise TikTokPublishRejectedError("TikTok이 초안 전송 실패를 확인했습니다.", code=reason)
             if attempt + 1 < poll_attempts:
                 self.sleep(5)
         raise TikTokAPIError(f"TikTok 받은편지함 전달 확인 시간 초과. 접수 ID: {publish_id}")

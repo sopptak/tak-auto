@@ -7,6 +7,14 @@ from .operator_policies import POLICY_LINKS
 from .shorts_distribution import PUBLIC_PLATFORMS
 
 LABELS = {"youtube": "YouTube", "threads": "Threads", "instagram": "Instagram", "tiktok": "TikTok"}
+RESULT_LABELS = {
+    "sent": "전송 완료", "already_sent": "기존 결과", "inbox_draft": "받은편지함 초안 전달 확인",
+    "already_public": "기존 영상 공개 확인", "check_youtube_visibility": "YouTube 공개 상태 확인 필요",
+    "check_provider": "플랫폼 결과 미확정", "processing": "TikTok에서 처리 중",
+    "no_attempt": "이 영상과 연결 계정의 전송 기록 없음",
+    "missing_request_id": "전송 기록은 있으나 접수 ID가 없어 도착 확인 불가",
+    "failed": "TikTok이 전송 실패를 확인함", "posted_in_app": "TikTok 앱에서 게시 완료",
+}
 
 
 def controls_script(nonce):
@@ -109,7 +117,7 @@ def selection(assets, configs, csrf, message=""):
 <li><b>영상 등록</b>에서 100MB 이하 MP4를 등록하고 제목과 설명을 입력합니다.</li>
 <li><b>일괄 공개 검토</b>를 누르면 YouTube·Threads·Instagram이 선택됩니다. 원하는 채널만 보낼 때는 대상을 체크하고 <b>전송 전 검토</b>를 누릅니다.</li>
 <li>미리보기에서 영상과 계정, 공개 범위를 확인한 뒤 승인합니다. 기존 YouTube 영상의 공개 전환에는 해당 채널의 영상 수정 권한이 필요합니다.</li>
-<li>TikTok을 선택하면 초안으로 전송합니다. 휴대폰에서 같은 계정으로 TikTok 앱의 <b>받은편지함</b>을 열고 업로드 알림을 확인합니다. 결과가 미확정이면 받은편지함부터 확인한 뒤 재전송 여부를 결정합니다.</li>
+<li>TikTok을 선택하면 초안으로 전송합니다. 휴대폰에서 같은 계정으로 TikTok 앱 <b>받은편지함</b>을 열거나, 같은 파일을 선택해 <b>TikTok 초안 상태 확인</b>을 누릅니다. 상태 확인은 재전송하지 않습니다.</li>
 </ol>
 </details><section><h2>영상</h2>
 <label for="mp4">새 MP4 등록</label><input id="mp4" type="file" accept="video/mp4,.mp4">
@@ -122,6 +130,7 @@ def selection(assets, configs, csrf, message=""):
 <fieldset><legend>전송 대상</legend>{"".join(checks)}</fieldset>
 <button type="submit">전송 전 검토</button>
 <button type="submit" name="mode" value="public"{public_disabled}>일괄 공개 검토</button>
+<button type="submit" name="mode" value="tiktok_status" formnovalidate>TikTok 초안 상태 확인</button>
 <p>YouTube · Threads · Instagram 게시를 한 번에 승인합니다. TikTok을 선택하면 받은편지함 초안도 함께 전송합니다.</p></form>'''
 
 
@@ -145,11 +154,29 @@ def confirmation(draft, ticket, csrf):
 </form>'''
 
 
-def receipt(results):
-    labels = {"sent": "전송 완료", "already_sent": "기존 결과", "inbox_draft": "받은편지함 초안 전달",
-              "already_public": "기존 영상 공개 확인", "check_youtube_visibility": "YouTube 공개 상태 확인 필요",
-              "check_provider": "결과 미확정 · 재전송 전 계정 확인"}
-    items = "".join(f'<li><b>{LABELS[key]}</b> · {labels[row["state"]]}'
-                    + (f' · {escape(str(row["id"]))}' if row.get("id") else "") + "</li>"
-                    for key, row in results.items())
-    return f'<section><h2>플랫폼별 결과</h2><ul>{items}</ul></section><a href="/shorts-distribution">다른 영상 검토</a>'
+def _result_text(row):
+    parts = [RESULT_LABELS[row["state"]]]
+    if row.get("id"):
+        parts.append(f'접수 ID {escape(str(row["id"]))}')
+    if row.get("reason"):
+        parts.append(f'오류 코드 {escape(str(row["reason"]))}')
+    return " · ".join(parts)
+
+
+def _tiktok_status_form(asset_id, csrf):
+    return f'''<form action="/shorts-distribution/review" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<input type="hidden" name="asset" value="{escape(asset_id, quote=True)}">
+<button type="submit" name="mode" value="tiktok_status">TikTok 초안 상태 확인</button></form>'''
+
+
+def tiktok_status(asset, result, csrf):
+    return f'''<section><h2>TikTok 초안 상태</h2>
+<p>{escape(asset.filename)}</p><p role="status">{_result_text(result)}</p>
+{_tiktok_status_form(asset.asset_id, csrf)}</section><a href="/#shorts-workspace">쇼츠 배포 검토로 돌아가기</a>'''
+
+
+def receipt(results, *, asset_id="", csrf=""):
+    items = "".join(f'<li><b>{LABELS[key]}</b> · {_result_text(row)}</li>' for key, row in results.items())
+    recheck = _tiktok_status_form(asset_id, csrf) if asset_id and "tiktok" in results else ""
+    return f'<section><h2>플랫폼별 결과</h2><ul>{items}</ul>{recheck}</section><a href="/shorts-distribution">다른 영상 검토</a>'
