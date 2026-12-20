@@ -610,16 +610,14 @@ class SocialOAuthClient:
                 "grant_type": "th_exchange_token", "client_secret": secret, "access_token": short_token["access_token"],
             })
             token = self._token_fields(long)
-            # Meta's Graph API token debugger is the authoritative source for
+            # The Threads token debugger is the authoritative source for
             # granted permissions. Do not infer grants from requested OAuth scopes.
             if not token["scope"]:
                 try:
                     debug = self.request_json(
-                        "GET", f"https://graph.facebook.com/{_api_version(self.environ)}/debug_token",
-                        fields={
-                            "input_token": token["access_token"],
-                            "access_token": f"{client_id}|{secret}",
-                        },
+                        "GET", "https://graph.threads.net/debug_token",
+                        fields={"input_token": token["access_token"]},
+                        headers={"Authorization": f"Bearer {token['access_token']}"},
                     )
                     debug_data = debug.get("data") if isinstance(debug.get("data"), dict) else {}
                     if debug_data.get("is_valid") is True:

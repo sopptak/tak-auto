@@ -364,9 +364,9 @@ class SocialOAuthTests(unittest.TestCase):
         self.assertEqual(result["tokens"]["access_token"], "threads-long")
         self.assertEqual(result["scopes"], "threads_basic,threads_content_publish")
         self.assertEqual(calls[1][2]["grant_type"], "th_exchange_token")
-        self.assertIn("/debug_token", calls[2][1])
-        self.assertEqual(calls[2][2]["input_token"], "threads-long")
-        self.assertEqual(calls[2][2]["access_token"], "threads-id|threads-secret")
+        self.assertEqual(calls[2][1], "https://graph.threads.net/debug_token")
+        self.assertEqual(calls[2][2], {"input_token": "threads-long"})
+        self.assertEqual(calls[2][3], {"Authorization": "Bearer threads-long"})
 
     def test_threads_callback_does_not_infer_requested_permissions_when_debug_fails(self):
         responses = iter([
