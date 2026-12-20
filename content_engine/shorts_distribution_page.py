@@ -160,6 +160,8 @@ def _result_text(row):
         parts.append(f'접수 ID {escape(str(row["id"]))}')
     if row.get("reason"):
         parts.append(f'오류 코드 {escape(str(row["reason"]))}')
+    if row.get("uploaded_bytes") is not None:
+        parts.append(f'TikTok 수신 용량 {row["uploaded_bytes"]:,}바이트')
     return " · ".join(parts)
 
 

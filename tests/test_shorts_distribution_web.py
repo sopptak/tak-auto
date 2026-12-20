@@ -90,6 +90,8 @@ class DistributionWebTests(TestCase):
         self.assertNotIn("/shorts-distribution/approve", html)
 
     def test_tiktok_status_checks_the_original_request_without_claiming_or_uploading(self):
+        from content_engine.tiktok_publisher import TikTokDraftStatus
+
         store = Mock()
         target = self.targets["tiktok"]
         store.read_upload.return_value = {"status": "uploading"}
@@ -99,9 +101,10 @@ class DistributionWebTests(TestCase):
             self.assertEqual(result["state"], "missing_request_id")
             client.assert_not_called()
             store.read_upload.return_value["request_id"] = "v_inbox_file~v2.1"
-            client.return_value.get_draft_status.return_value = ("FAILED", "duration_check_failed")
+            client.return_value.get_draft_status.return_value = TikTokDraftStatus("FAILED", "duration_check_failed", 0)
             result = lookup_tiktok_draft(self.asset, target, store, data_dir=self.asset.path.parent)
-            self.assertEqual(result, {"state": "failed", "id": "v_inbox_file~v2.1", "reason": "duration_check_failed"})
+            self.assertEqual(result, {"state": "failed", "id": "v_inbox_file~v2.1", "reason": "duration_check_failed",
+                                      "uploaded_bytes": 0})
             client.return_value.get_draft_status.assert_called_once_with("v_inbox_file~v2.1")
             client.return_value.send_video_draft.assert_not_called()
         store.claim_upload.assert_not_called()

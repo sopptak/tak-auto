@@ -52,6 +52,13 @@ class TikTokPublishResult:
     post_id: str = ""
 
 
+@dataclass(frozen=True)
+class TikTokDraftStatus:
+    status: str
+    reason: str = ""
+    uploaded_bytes: int | None = None
+
+
 TikTokJSONTransport = Callable[..., Mapping[str, object]]
 TikTokUploadTransport = Callable[..., int]
 
@@ -105,7 +112,7 @@ def _upload_chunk(upload_url: str, chunk: bytes, *, start: int, total: int,
                   timeout_seconds: float = 60.0) -> int:
     parsed = urlsplit(upload_url)
     if parsed.scheme != "https" or parsed.hostname not in UPLOAD_HOSTS or parsed.username or parsed.password:
-        raise TikTokAPIError("TikTok에서 발급한 업로드 주소가 올바르지 않습니다.")
+        raise TikTokAPIError("TikTok에서 발급한 업로드 주소가 올바르지 않습니다.", code="unrecognized_upload_host")
     end = start + len(chunk) - 1
     request = Request(
         upload_url,
@@ -123,9 +130,9 @@ def _upload_chunk(upload_url: str, chunk: bytes, *, start: int, total: int,
             response.read(1024)
             return int(response.status)
     except HTTPError as error:
-        raise TikTokAPIError(f"TikTok 영상 전송 실패 (HTTP {error.code}).") from None
+        raise TikTokAPIError(f"TikTok 영상 전송 실패 (HTTP {error.code}).", code=f"upload_http_{error.code}") from None
     except (URLError, TimeoutError, OSError):
-        raise TikTokAPIError("TikTok 영상 전송 결과를 확인할 수 없습니다.") from None
+        raise TikTokAPIError("TikTok 영상 전송 결과를 확인할 수 없습니다.", code="upload_connection_error") from None
 
 
 @dataclass(frozen=True)
@@ -208,7 +215,7 @@ class TikTokClient:
         if offset != size:
             raise ValueError("TikTok 영상 전송 길이가 원본 파일 크기와 일치하지 않습니다.")
 
-    def get_draft_status(self, publish_id: str) -> tuple[str, str]:
+    def get_draft_status(self, publish_id: str) -> TikTokDraftStatus:
         """Read the provider status of an existing inbox upload."""
         if not re.fullmatch(r"[A-Za-z0-9_.~-]{1,64}", publish_id):
             raise ValueError("TikTok 초안 접수 ID가 올바르지 않습니다.")
@@ -224,7 +231,11 @@ class TikTokClient:
                           "PUBLISH_COMPLETE", "FAILED"}:
             raise TikTokAPIError("TikTok 초안 상태를 확인할 수 없습니다.")
         reason = str(data.get("fail_reason") or "")
-        return status, reason if status == "FAILED" and re.fullmatch(r"[a-z0-9_]{1,80}", reason) else ""
+        safe_reason = reason if status == "FAILED" and re.fullmatch(r"[a-z0-9_]{1,80}", reason) else ""
+        uploaded = data.get("uploaded_bytes")
+        return TikTokDraftStatus(
+            status, safe_reason, uploaded if type(uploaded) is int and uploaded >= 0 else None,
+        )
 
     def send_video_draft(self, video_path: Path | str, *, poll_attempts: int = 12,
                          on_initialized: Callable[[str], None] | None = None) -> str:
@@ -251,11 +262,11 @@ class TikTokClient:
             on_initialized(publish_id)
         self._upload_file(path, str(data["upload_url"]))
         for attempt in range(poll_attempts):
-            status, reason = self.get_draft_status(publish_id)
-            if status in {"SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"}:
+            result = self.get_draft_status(publish_id)
+            if result.status in {"SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"}:
                 return publish_id
-            if status == "FAILED":
-                raise TikTokPublishRejectedError("TikTok이 초안 전송 실패를 확인했습니다.", code=reason)
+            if result.status == "FAILED":
+                raise TikTokPublishRejectedError("TikTok이 초안 전송 실패를 확인했습니다.", code=result.reason)
             if attempt + 1 < poll_attempts:
                 self.sleep(5)
         raise TikTokAPIError(f"TikTok 받은편지함 전달 확인 시간 초과. 접수 ID: {publish_id}")

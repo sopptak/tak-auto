@@ -93,12 +93,13 @@ def lookup_tiktok_draft(asset, account, store, *, data_dir):
     row = linked("tiktok", "video.upload", account["id"], data_dir=data_dir)
     client = TikTokClient(access_token=row["access_token"], open_id=account["id"])
     try:
-        status, reason = client.get_draft_status(request_id)
+        result = client.get_draft_status(request_id)
     except TikTokAPIError as error:
         return {"state": "check_provider", "id": request_id, "reason": error.code}
     states = {"SEND_TO_USER_INBOX": "inbox_draft", "PUBLISH_COMPLETE": "posted_in_app",
               "FAILED": "failed", "PROCESSING_UPLOAD": "processing", "PROCESSING_DOWNLOAD": "processing"}
-    return {"state": states[status], "id": request_id, "reason": reason}
+    return {"state": states[result.status], "id": request_id, "reason": result.reason,
+            "uploaded_bytes": result.uploaded_bytes}
 
 
 def dispatch_review(draft, clip, store, *, data_dir):
