@@ -14,6 +14,7 @@ RESULT_LABELS = {
     "no_attempt": "이 영상과 연결 계정의 전송 기록 없음",
     "missing_request_id": "전송 기록은 있으나 접수 ID가 없어 도착 확인 불가",
     "failed": "TikTok이 전송 실패를 확인함", "posted_in_app": "TikTok 앱에서 게시 완료",
+    "resume_unavailable": "같은 접수를 이어 보낼 수 없습니다. 상태를 다시 확인하세요.",
 }
 
 
@@ -165,17 +166,21 @@ def _result_text(row):
     return " · ".join(parts)
 
 
-def _tiktok_status_form(asset_id, csrf):
+def _tiktok_status_form(asset_id, csrf, *, can_resume=False):
+    resume = ('<button type="submit" name="mode" value="tiktok_resume">같은 접수 이어 보내기</button>'
+              if can_resume else "")
     return f'''<form action="/shorts-distribution/review" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="asset" value="{escape(asset_id, quote=True)}">
-<button type="submit" name="mode" value="tiktok_status">TikTok 초안 상태 확인</button></form>'''
+<button type="submit" name="mode" value="tiktok_status">TikTok 초안 상태 확인</button>{resume}</form>'''
 
 
 def tiktok_status(asset, result, csrf):
+    missing = "<p>이전 접수에 업로드 주소가 저장되지 않아 이어 보낼 수 없습니다.</p>" if result.get("session_missing") else ""
     return f'''<section><h2>TikTok 초안 상태</h2>
 <p>{escape(asset.filename)}</p><p role="status">{_result_text(result)}</p>
-{_tiktok_status_form(asset.asset_id, csrf)}</section><a href="/#shorts-workspace">쇼츠 배포 검토로 돌아가기</a>'''
+{missing}{_tiktok_status_form(asset.asset_id, csrf, can_resume=result.get('can_resume', False))}</section>
+<a href="/#shorts-workspace">쇼츠 배포 검토로 돌아가기</a>'''
 
 
 def receipt(results, *, asset_id="", csrf=""):

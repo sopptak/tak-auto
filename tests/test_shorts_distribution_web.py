@@ -109,7 +109,38 @@ class DistributionWebTests(TestCase):
             client.return_value.send_video_draft.assert_not_called()
         store.claim_upload.assert_not_called()
 
+    def test_tiktok_resume_requires_stored_session_and_keeps_the_same_request(self):
+        from datetime import datetime, timedelta, timezone
+        from cryptography.fernet import Fernet
+        from content_engine.tiktok_publisher import TikTokDraftStatus
+
+        cipher = Fernet(Fernet.generate_key())
+        url = "https://open-upload.tiktokapis.com/video/?upload_token=private"
+        store = Mock()
+        store.read_upload.return_value = {"status": "uploading", "request_id": "v_inbox_file~v2.1"}
+        target = self.targets["tiktok"]
+        with patch("content_engine.shorts_distribution.TikTokClient") as client, \
+                patch("content_engine.shorts_distribution._fernet", return_value=cipher), \
+                patch("content_engine.shorts_distribution.linked", return_value={"access_token": "token"}):
+            client.return_value.get_draft_status.return_value = TikTokDraftStatus("PROCESSING_UPLOAD", uploaded_bytes=0)
+            client.return_value.resume_video_draft.return_value = "v_inbox_file~v2.1"
+            result = lookup_tiktok_draft(self.asset, target, store, data_dir=self.asset.path.parent, resume=True)
+            self.assertTrue(result["session_missing"])
+            store.claim_tiktok_transfer.assert_not_called()
+            store.read_upload.return_value.update(
+                encrypted_upload_url=cipher.encrypt(url.encode()).decode(),
+                upload_url_expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+            )
+            result = lookup_tiktok_draft(self.asset, target, store, data_dir=self.asset.path.parent, resume=True)
+            self.assertEqual(result, {"state": "inbox_draft", "id": "v_inbox_file~v2.1"})
+            client.return_value.resume_video_draft.assert_called_once_with(self.asset.path, "v_inbox_file~v2.1", url)
+            client.return_value.send_video_draft.assert_not_called()
+        store.claim_upload.assert_not_called()
+        claim_key, _, lease_id = store.claim_tiktok_transfer.call_args.args
+        store.release_tiktok_transfer.assert_called_once_with(claim_key, lease_id)
+
     def test_tiktok_dispatch_persists_provider_failure_without_releasing_the_claim(self):
+        from cryptography.fernet import Fernet
         from content_engine.tiktok_publisher import TikTokPublishRejectedError
 
         draft, _ = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", b"x" * 32)
@@ -118,15 +149,22 @@ class DistributionWebTests(TestCase):
 
         def target(*args, tiktok_initialized, **kwargs):
             def send():
-                tiktok_initialized("v_inbox_file~v2.1")
+                tiktok_initialized("v_inbox_file~v2.1", "https://open-upload.tiktokapis.com/video/?signature=private")
                 raise TikTokPublishRejectedError("failed", code="file_format_check_failed")
             return {"tiktok": send}
 
-        with patch("content_engine.shorts_distribution.destinations", side_effect=target):
-            result = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+        key_material = Fernet.generate_key()
+        with patch.dict("os.environ", {"TAK_AUTO_OAUTH_ENCRYPTION_KEY": key_material.decode("ascii")}):
+            with patch("content_engine.shorts_distribution.destinations", side_effect=target):
+                result = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
         key = store.claim_upload.call_args.args[0]
-        store.record_upload_request.assert_called_once_with(key, "v_inbox_file~v2.1")
+        store.record_upload_request.assert_called_once()
+        recorded_key, request_id, encrypted, lease_id = store.record_upload_request.call_args.args
+        self.assertEqual((recorded_key, request_id), (key, "v_inbox_file~v2.1"))
+        self.assertNotIn("signature=private", encrypted)
+        self.assertIn(b"signature=private", Fernet(key_material).decrypt(encrypted.encode("ascii")))
         store.record_upload_failure.assert_called_once_with(key, "file_format_check_failed", confirmed=True)
+        store.release_tiktok_transfer.assert_called_once_with(key, lease_id)
         store.complete_upload.assert_not_called()
         self.assertEqual(result["tiktok"]["state"], "failed")
 

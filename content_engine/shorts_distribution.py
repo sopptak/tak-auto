@@ -2,11 +2,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import os
+from uuid import uuid4
 
 import jwt
 
 from scripts.review_and_send_short import MODES, destinations, digest, linked, print_review
 
+from .social_oauth import _fernet
 from .tiktok_publisher import TikTokAPIError, TikTokClient, TikTokPublishRejectedError
 
 PURPOSE = "tak-auto-shorts-distribution"
@@ -76,10 +79,11 @@ def _upload_key(draft, platform):
     return f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
 
 
-def lookup_tiktok_draft(asset, account, store, *, data_dir):
-    """Find the existing attempt by account and video content, without claiming an upload."""
+def lookup_tiktok_draft(asset, account, store, *, data_dir, resume=False):
+    """Read or explicitly continue an existing TikTok upload for this account and file."""
     identity = {"targets": {"tiktok": account["id"]}, "sha256": digest(asset.path)}
-    previous = store.read_upload(_upload_key(identity, "tiktok"))
+    key = _upload_key(identity, "tiktok")
+    previous = store.read_upload(key)
     if previous is None:
         return {"state": "no_attempt"}
     request_id = previous.get("request_id") or previous.get("video_id")
@@ -96,20 +100,58 @@ def lookup_tiktok_draft(asset, account, store, *, data_dir):
         result = client.get_draft_status(request_id)
     except TikTokAPIError as error:
         return {"state": "check_provider", "id": request_id, "reason": error.code}
+    encrypted_url = previous.get("encrypted_upload_url")
+    expires_at = previous.get("upload_url_expires_at")
+    can_resume = bool(encrypted_url and expires_at
+                      and datetime.fromisoformat(expires_at) > datetime.now(timezone.utc)
+                      and result.status == "PROCESSING_UPLOAD"
+                      and result.uploaded_bytes is not None
+                      and result.uploaded_bytes < asset.path.stat().st_size)
+    if resume and can_resume:
+        from cryptography.fernet import InvalidToken
+
+        lease_id = uuid4().hex
+        if store.claim_tiktok_transfer(key, request_id, lease_id):
+            try:
+                cipher = _fernet(os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
+                upload_url = cipher.decrypt(encrypted_url.encode("ascii")).decode("utf-8")
+                client.resume_video_draft(asset.path, request_id, upload_url)
+                store.complete_upload(key, request_id)
+                return {"state": "inbox_draft", "id": request_id}
+            except TikTokAPIError as error:
+                failed = isinstance(error, TikTokPublishRejectedError)
+                store.record_upload_failure(key, error.code, confirmed=failed)
+                return {"state": "failed" if failed else "check_provider", "id": request_id,
+                        "reason": error.code, "can_resume": not failed}
+            except (InvalidToken, UnicodeError):
+                return {"state": "resume_unavailable", "id": request_id}
+            finally:
+                store.release_tiktok_transfer(key, lease_id)
+        return {"state": "resume_unavailable", "id": request_id}
+
     states = {"SEND_TO_USER_INBOX": "inbox_draft", "PUBLISH_COMPLETE": "posted_in_app",
               "FAILED": "failed", "PROCESSING_UPLOAD": "processing", "PROCESSING_DOWNLOAD": "processing"}
-    return {"state": states[result.status], "id": request_id, "reason": result.reason,
-            "uploaded_bytes": result.uploaded_bytes}
+    status = {"state": states[result.status], "id": request_id,
+              "reason": result.reason or (previous.get("tiktok_error") if result.status == "PROCESSING_UPLOAD" else ""),
+              "uploaded_bytes": result.uploaded_bytes}
+    if can_resume:
+        status["can_resume"] = True
+    elif result.status == "PROCESSING_UPLOAD" and result.uploaded_bytes is not None and not encrypted_url:
+        status["session_missing"] = True
+    return status
 
 
 def dispatch_review(draft, clip, store, *, data_dir):
     # Production uses the same persistent database as the private YouTube flow.
     tiktok_request_id = None
+    tiktok_lease = uuid4().hex
 
-    def record_tiktok_request(request_id):
+    def record_tiktok_request(request_id, upload_url):
         nonlocal tiktok_request_id
         tiktok_request_id = request_id
-        store.record_upload_request(_upload_key(draft, "tiktok"), request_id)
+        cipher = _fernet(os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
+        encrypted_url = cipher.encrypt(upload_url.encode("utf-8")).decode("ascii")
+        store.record_upload_request(_upload_key(draft, "tiktok"), request_id, encrypted_url, tiktok_lease)
 
     public = draft.get("mode") == "public"
     calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir,
@@ -148,9 +190,13 @@ def dispatch_review(draft, clip, store, *, data_dir):
             # The remote may have accepted this request. Keep the claim across restarts.
             return {"state": "check_provider",
                     "id": tiktok_request_id if platform == "tiktok" else None}
-        store.complete_upload(key, remote_id)
-        return {"state": "inbox_draft" if platform == "tiktok" else "sent",
-                "id": remote_id, "mode": MODES[platform]}
+        else:
+            store.complete_upload(key, remote_id)
+            return {"state": "inbox_draft" if platform == "tiktok" else "sent",
+                    "id": remote_id, "mode": MODES[platform]}
+        finally:
+            if platform == "tiktok" and tiktok_request_id:
+                store.release_tiktok_transfer(key, tiktok_lease)
 
     if public:
         with ThreadPoolExecutor(max_workers=len(calls)) as pool:

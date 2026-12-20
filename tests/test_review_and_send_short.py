@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from content_engine.media_assets import MediaAssetStore
 from content_engine.threads_publisher import ThreadsClient
-from content_engine.tiktok_publisher import TikTokClient
+from content_engine.tiktok_publisher import TikTokClient, _upload_chunk
 from scripts.review_and_send_short import destinations, print_review, send_approved
 
 
@@ -47,7 +47,7 @@ class ReviewedShortDistributionTests(TestCase):
         initialized = Mock()
 
         def upload(*args, **kwargs):
-            initialized.assert_called_once_with("draft-1")
+            initialized.assert_called_once_with("draft-1", "https://upload.example")
             return 201
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "short.mp4"
@@ -59,6 +59,37 @@ class ReviewedShortDistributionTests(TestCase):
         self.assertTrue(first.args[1].endswith("/inbox/video/init/"))
         self.assertNotIn("post_info", first.kwargs["body"])
         transfer.assert_called_once()
+
+    def test_real_chunk_transport_uses_the_signed_url_and_correct_put_headers(self):
+        url = "https://open-upload.tiktokapis.com/video/?upload_id=test&upload_token=signed-test"
+        with patch("content_engine.tiktok_publisher.build_opener") as build:
+            opener = build.return_value
+            opener.open.return_value.__enter__.return_value.status = 201
+            self.assertEqual(_upload_chunk(url, b"abc", start=4, total=7), 201)
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, url)
+        self.assertEqual(request.get_method(), "PUT")
+        self.assertEqual(request.get_header("Content-range"), "bytes 4-6/7")
+        self.assertEqual(request.get_header("Content-length"), "3")
+        self.assertEqual(request.data, b"abc")
+
+    def test_resume_uses_only_the_existing_tiktok_id_and_does_not_initialize_again(self):
+        transport = Mock(side_effect=[
+            {"data": {"status": "PROCESSING_UPLOAD", "uploaded_bytes": 0}},
+            {"data": {"status": "SEND_TO_USER_INBOX"}},
+        ])
+        transfer = Mock(return_value=201)
+        url = "https://open-upload.tiktokapis.com/video/?upload_id=test"
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "short.mp4"
+            path.write_bytes(b"sample")
+            client = TikTokClient("token", "account", json_transport=transport, upload_transport=transfer)
+            self.assertEqual(client.resume_video_draft(path, "draft-1", url), "draft-1")
+        transfer.assert_called_once_with(url, b"sample", start=0, total=6, timeout_seconds=60.0)
+        self.assertEqual(transport.call_count, 2)
+        for call in transport.call_args_list:
+            self.assertTrue(call.args[1].endswith("/status/fetch/"))
+            self.assertEqual(call.kwargs["body"], {"publish_id": "draft-1"})
 
     def test_modified_review_cannot_call_destination(self):
         with TemporaryDirectory() as temporary:

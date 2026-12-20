@@ -3651,11 +3651,12 @@ def create_handler():
             try:
                 if not approve:
                     asset = _media_asset_store().get_asset(field("asset"))
-                    if field("mode") == "tiktok_status":
+                    if field("mode") in {"tiktok_status", "tiktok_resume"}:
                         if "tiktok" not in configs:
                             raise ValueError("상태를 확인하려면 초안을 전송한 TikTok 계정을 연결하세요.")
                         result = lookup_tiktok_draft(
                             asset, configs["tiktok"], _youtube_channel_vault().store, data_dir=DATA_DIR,
+                            resume=field("mode") == "tiktok_resume",
                         )
                         self._shorts_distribution_response(tiktok_status(asset, result, _LOCAL_CSRF_TOKEN))
                         return

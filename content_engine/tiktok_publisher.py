@@ -126,8 +126,7 @@ def _upload_chunk(upload_url: str, chunk: bytes, *, start: int, total: int,
         method="PUT",
     )
     try:
-        with urlopen(request, timeout=timeout_seconds) as response:
-            response.read(1024)
+        with build_opener(_NoRedirectHandler()).open(request, timeout=timeout_seconds) as response:
             return int(response.status)
     except HTTPError as error:
         raise TikTokAPIError(f"TikTok 영상 전송 실패 (HTTP {error.code}).", code=f"upload_http_{error.code}") from None
@@ -186,7 +185,7 @@ class TikTokClient:
             raise TikTokAPIError("TikTok 영상 성과 응답 ID가 요청한 영상과 일치하지 않습니다.")
         return videos[0]
 
-    def _upload_file(self, video_path: Path, upload_url: str) -> None:
+    def _upload_file(self, video_path: Path, upload_url: str, *, received: int = 0) -> None:
         size = video_path.stat().st_size
         if size <= 0 or size > MAX_VIDEO_BYTES:
             raise ValueError("TikTok 영상은 1바이트 이상 100MB 이하여야 합니다.")
@@ -199,9 +198,14 @@ class TikTokClient:
         if chunk_size < MIN_CHUNK_BYTES and size >= MIN_CHUNK_BYTES:
             raise ValueError("TikTok 영상 청크 크기가 최소 5MB보다 작습니다.")
 
-        offset = 0
+        if received == size:
+            return
+        if received < 0 or received >= size or received % chunk_size:
+            raise TikTokAPIError("TikTok 수신 위치가 기존 영상 청크와 일치하지 않습니다.", code="upload_range_mismatch")
+        offset = received
         with video_path.open("rb") as handle:
-            for index in range(chunk_count):
+            handle.seek(offset)
+            for index in range(received // chunk_size, chunk_count):
                 requested_size = size - offset if index == chunk_count - 1 else chunk_size
                 chunk = handle.read(requested_size)
                 if not chunk:
@@ -238,7 +242,7 @@ class TikTokClient:
         )
 
     def send_video_draft(self, video_path: Path | str, *, poll_attempts: int = 12,
-                         on_initialized: Callable[[str], None] | None = None) -> str:
+                         on_initialized: Callable[[str, str], None] | None = None) -> str:
         """Send an MP4 to the TikTok inbox for the account owner to review and post."""
         path = Path(video_path)
         if not path.is_file() or path.suffix.lower() != ".mp4" or not 1 <= poll_attempts <= 30:
@@ -258,9 +262,25 @@ class TikTokClient:
         if not isinstance(data, dict) or not data.get("publish_id") or not data.get("upload_url"):
             raise TikTokAPIError("TikTok 초안 업로드 ID 또는 주소를 확인할 수 없습니다.")
         publish_id = str(data["publish_id"])
+        upload_url = str(data["upload_url"])
         if on_initialized is not None:
-            on_initialized(publish_id)
-        self._upload_file(path, str(data["upload_url"]))
+            on_initialized(publish_id, upload_url)
+        self._upload_file(path, upload_url)
+        return self._wait_for_inbox(publish_id, poll_attempts)
+
+    def resume_video_draft(self, video_path: Path, publish_id: str, upload_url: str) -> str:
+        """Continue a previously initialized draft without creating a new upload."""
+        result = self.get_draft_status(publish_id)
+        if result.status in {"SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"}:
+            return publish_id
+        if result.status == "FAILED":
+            raise TikTokPublishRejectedError("TikTok이 초안 전송 실패를 확인했습니다.", code=result.reason)
+        if result.status != "PROCESSING_UPLOAD" or result.uploaded_bytes is None:
+            raise TikTokAPIError("같은 접수를 이어 보낼 수 있는 상태를 확인하지 못했습니다.")
+        self._upload_file(video_path, upload_url, received=result.uploaded_bytes)
+        return self._wait_for_inbox(publish_id, 12)
+
+    def _wait_for_inbox(self, publish_id: str, poll_attempts: int) -> str:
         for attempt in range(poll_attempts):
             result = self.get_draft_status(publish_id)
             if result.status in {"SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"}:

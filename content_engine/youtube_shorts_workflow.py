@@ -98,13 +98,42 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
             )
 
 
-    def record_upload_request(self, key: str, request_id: str):
+    def record_upload_request(self, key: str, request_id: str, encrypted_url: str, lease_id: str):
         with self._connection() as connection:
             connection.execute(
                 """update tak_auto_private.youtube_shorts_state
-                   set payload = payload || jsonb_build_object('request_id', %s::text), updated_at = now()
+                   set payload = payload || jsonb_build_object(
+                       'request_id', %s::text, 'encrypted_upload_url', %s::text,
+                       'upload_url_expires_at', now() + interval '1 hour',
+                       'upload_lease_id', %s::text, 'upload_lease_until', now() + interval '4 minutes'
+                   ), updated_at = now()
                    where key = %s and payload ->> 'status' = 'uploading'""",
-                (request_id, key),
+                (request_id, encrypted_url, lease_id, self._upload_db_key(key)),
+            )
+
+    def claim_tiktok_transfer(self, key: str, request_id: str, lease_id: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute(
+                """update tak_auto_private.youtube_shorts_state
+                   set payload = payload || jsonb_build_object(
+                       'upload_lease_id', %s::text, 'upload_lease_until', now() + interval '4 minutes'
+                   )
+                   where key = %s and payload ->> 'request_id' = %s
+                     and payload ->> 'status' = 'uploading' and payload ? 'encrypted_upload_url'
+                     and (payload ->> 'upload_url_expires_at')::timestamptz > now()
+                     and coalesce((payload ->> 'upload_lease_until')::timestamptz, '-infinity') <= now()
+                   returning key""",
+                (lease_id, self._upload_db_key(key), request_id),
+            ).fetchone()
+            return row is not None
+
+    def release_tiktok_transfer(self, key: str, lease_id: str):
+        with self._connection() as connection:
+            connection.execute(
+                """update tak_auto_private.youtube_shorts_state
+                   set payload = payload - 'upload_lease_id' - 'upload_lease_until'
+                   where key = %s and payload ->> 'upload_lease_id' = %s""",
+                (self._upload_db_key(key), lease_id),
             )
 
     def record_upload_failure(self, key: str, code: str, *, confirmed: bool):
