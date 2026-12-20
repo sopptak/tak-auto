@@ -117,6 +117,11 @@ def dispatch_review(draft, clip, store, *, data_dir):
     def send(platform, call):
         key = _upload_key(draft, platform)
         previous = store.claim_upload(key)
+        if (platform == "tiktok" and previous and previous.get("tiktok_error") == "access_token_invalid"
+                and not previous.get("request_id") and not previous.get("video_id")):
+            reconnected_at = draft["accounts"]["tiktok"].get("connected_at")
+            if reconnected_at and store.claim_tiktok_auth_retry(key, reconnected_at):
+                previous = None
         if previous is not None:
             saved_id = previous.get("video_id")
             if public and platform == "youtube" and saved_id:
@@ -125,8 +130,11 @@ def dispatch_review(draft, clip, store, *, data_dir):
                 except (ValueError, OSError, RuntimeError):
                     return {"state": "check_youtube_visibility", "id": saved_id}
                 return {"state": "already_public", "id": saved_id}
-            return {"state": "already_sent" if saved_id else "check_provider",
-                    "id": saved_id or previous.get("request_id")}
+            existing = {"state": "already_sent" if saved_id else "check_provider",
+                        "id": saved_id or previous.get("request_id")}
+            if previous.get("tiktok_error"):
+                existing["reason"] = previous["tiktok_error"]
+            return existing
         try:
             remote_id = call()
         except TikTokAPIError as error:

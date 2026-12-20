@@ -127,6 +127,24 @@ class DistributionWebTests(TestCase):
         store.complete_upload.assert_not_called()
         self.assertEqual(result["tiktok"]["state"], "failed")
 
+    def test_tiktok_can_retry_auth_rejection_only_after_reconnect_and_without_acceptance(self):
+        self.targets["tiktok"]["connected_at"] = "2026-12-20T08:40:00+00:00"
+        draft, _ = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", b"x" * 32)
+        store = Mock()
+        store.claim_upload.return_value = {"status": "uploading", "tiktok_error": "access_token_invalid"}
+        store.claim_tiktok_auth_retry.side_effect = [False, True]
+        send = Mock(return_value="v_inbox_file~v2.1")
+        with patch("content_engine.shorts_distribution.destinations", return_value={"tiktok": send}):
+            before = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+            send.assert_not_called()
+            after = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+            store.claim_upload.return_value["request_id"] = "v_inbox_file~v2.1"
+            dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+        self.assertEqual(before["tiktok"]["state"], "check_provider")
+        self.assertEqual(after["tiktok"]["state"], "inbox_draft")
+        self.assertEqual(store.claim_tiktok_auth_retry.call_count, 2)
+        send.assert_called_once_with()
+
     def test_public_dispatch_checks_existing_youtube_and_starts_new_posts_in_parallel(self):
         from threading import Barrier
 

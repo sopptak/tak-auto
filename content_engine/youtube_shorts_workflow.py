@@ -71,6 +71,23 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
     def read_upload(self, key: str):
         return self._read_state(self._upload_db_key(key))
 
+    def claim_tiktok_auth_retry(self, key: str, reconnected_at: str) -> bool:
+        """Reclaim only a rejected initialization after the same account reconnected."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """update tak_auto_private.youtube_shorts_state
+                   set payload = (payload - 'tiktok_error' - 'tiktok_failed')
+                                 || jsonb_build_object('tiktok_retried_after_auth', true),
+                       updated_at = now()
+                   where key = %s and payload ->> 'status' = 'uploading'
+                     and payload ->> 'tiktok_error' = 'access_token_invalid'
+                     and not (payload ? 'request_id' or payload ? 'video_id')
+                     and updated_at < %s::timestamptz
+                   returning key""",
+                (self._upload_db_key(key), reconnected_at),
+            ).fetchone()
+            return row is not None
+
     def complete_upload(self, key: str, video_id: str):
         key = self._upload_db_key(key)
         with self._connection() as connection:
@@ -94,7 +111,8 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
         with self._connection() as connection:
             connection.execute(
                 """update tak_auto_private.youtube_shorts_state
-                   set payload = payload || jsonb_build_object('tiktok_error', %s::text, 'tiktok_failed', %s::boolean)
+                   set payload = payload || jsonb_build_object('tiktok_error', %s::text, 'tiktok_failed', %s::boolean),
+                       updated_at = now()
                    where key = %s and payload ->> 'status' = 'uploading'""",
                 (code, confirmed, self._upload_db_key(key)),
             )
