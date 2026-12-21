@@ -103,7 +103,7 @@ jobs:
       - name: Prepare one video for approval
         if: steps.review_status.outputs.ready == 'false'
         run: |
-          python scripts/run_daily_news_shorts.py --count 5 --output-dir "$RUNNER_TEMP/tak-auto-news" --expected-date "$NEWS_DATE" > "$RUNNER_TEMP/news.json"
+          python scripts/run_daily_news_shorts.py --count 6 --output-dir "$RUNNER_TEMP/tak-auto-news" --expected-date "$NEWS_DATE" > "$RUNNER_TEMP/news.json"
           python - <<'PY'
           import json, os
           from pathlib import Path
