@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 from datetime import date, datetime, timedelta
+from html import unescape
 import itertools
 import json
 import os
@@ -38,6 +39,26 @@ FEEDS = (
     ("연합뉴스 경제", "https://www.yna.co.kr/rss/economy.xml"),
 )
 
+PHOTO_CAPTION = re.compile(
+    r"^[▲△▶]|\((?:왼쪽|오른쪽|가운데|사진)\)|"
+    r"(?:발언|인사말을|기념촬영을|홍보|악수|포즈를)\s*(?:하고|나누고|취하고)\s*있|"
+    r"\s(?:모습|전경|사진)\s*\.$"
+)
+
+
+def news_summary(raw, title):
+    lead = " ".join(unescape(raw).split())
+    lead = re.sub(r"^\([^)]{1,40}\)\s*[^=]{1,28}\s*=\s*", "", lead).strip()
+    for candidate in re.findall(r".+?[.!?](?=\s|$)", lead):
+        sentence = re.sub(r"^[가-힣]{2,4}\s+기자(?=[가-힣])", "", candidate.strip())
+        if (16 <= len(sentence) <= 80 and len(title) + len(sentence) <= 110
+                and not sentence.endswith(("...", "…"))
+                and not PHOTO_CAPTION.search(sentence)
+                and len(set(sentence.split()) - set(title.split())) >= 3
+                and not any(char in sentence for char in "<>")):
+            return sentence
+    return ""
+
 
 def collect_brief(now, count):
     batches = []
@@ -63,17 +84,18 @@ def collect_brief(now, count):
                 continue
             source = urlsplit(item.source_url)
             canonical = source._replace(query="", fragment="").geturl()
-            title = item.title.strip()
+            title = " ".join(unescape(item.title).replace("↑", " 증가").replace("↓", " 감소").split())
+            title = re.sub(r"^\[(?:바로이뉴스|영상)\]\s*", "", title)
             topic = set(re.findall(r"[가-힣A-Za-z0-9]{2,}", title.lower()))
+            overlaps = (topic & prior for prior in used_topics)
             if (source.scheme != "https" or source.hostname not in
                 {"www.yna.co.kr", "news.sbs.co.kr", "www.khan.co.kr"} or canonical in used_urls
-                or not topic or any(len(topic & prior) / min(len(topic), len(prior)) >= .6 for prior in used_topics)):
+                or not 1 <= len(title) <= 70 or any(char in title for char in "<>")
+                or not topic or any(len(shared) >= 3 for shared in overlaps)
+                or any(len(topic & prior) / min(len(topic), len(prior)) >= .6 for prior in used_topics)):
                 continue
-            lead = re.sub(r"^\([^)]{1,40}\)\s*[^=]{1,28}\s*=\s*", "", item.summary).strip()
-            sentence = re.search(r"^(.+?(?<![.])[.!?])(?:\s|$)", lead)
-            summary = sentence.group(1) if sentence else ""
-            if (len(title) > 70 or not 16 <= len(summary) <= 80 or len(title) + len(summary) > 110
-                or len(set(summary.split()) - set(title.split())) < 3 or any(c in title+summary for c in "<>")):
+            summary = news_summary(item.summary, title)
+            if not summary:
                 continue
             # SBS article identifiers are part of the query string.
             if source.hostname == "news.sbs.co.kr":

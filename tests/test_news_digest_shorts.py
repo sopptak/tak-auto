@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
+from PIL import ImageColor
+from content_engine.narrated_news import ACTIVE_HEADLINE, HEADLINE_STEP, HEADLINE_TOP, render_news_card
 from content_engine.news_digest_shorts import NewsDigestPlanError, build_news_digest_storyboard, video_to_shorts_script
 from scripts import render_daily_news_digest as cli
 
@@ -31,6 +33,23 @@ class NewsDigestShortsTests(unittest.TestCase):
         plan = build_news_digest_storyboard(self.brief(10), today=self.today)
         self.assertEqual([len(video["stories"]) for video in plan["videos"]], [5, 5])
         self.assertEqual([story["number"] for video in plan["videos"] for story in video["stories"]], list(range(1, 11)))
+
+    def test_six_headlines_share_one_video_and_highlight_only_the_active_story(self):
+        plan = build_news_digest_storyboard(self.brief(6), today=self.today)
+        self.assertEqual(plan["video_count"], 1)
+        stories = plan["videos"][0]["stories"]
+        self.assertEqual(len(stories), 6)
+        frames = [render_news_card(stories, day=self.today.isoformat(), index=index) for index in (0, 5)]
+        active = ImageColor.getrgb(ACTIVE_HEADLINE)
+        row_color = lambda frame, index: frame.getpixel((606, HEADLINE_TOP + index * HEADLINE_STEP + 12))
+        self.assertEqual(row_color(frames[0], 0), active)
+        self.assertEqual(row_color(frames[1], 5), active)
+        self.assertNotEqual(row_color(frames[1], 0), active)
+        self.assertNotEqual(row_color(frames[0], 5), active)
+        self.assertEqual(frames[0].crop((40, 265, 624, 341)).tobytes(),
+                         frames[1].crop((40, 265, 624, 341)).tobytes())
+        self.assertNotEqual(frames[0].crop((62, 794, 585, 1051)).tobytes(),
+                            frames[1].crop((62, 794, 585, 1051)).tobytes())
 
     def test_short_storyboard_converts_to_branded_card_video_input(self):
         plan = build_news_digest_storyboard(self.brief(5), today=self.today)
@@ -69,10 +88,10 @@ class NewsDigestShortsTests(unittest.TestCase):
             source = root / "final.json"
             source.write_text(json.dumps(self.brief(10), ensure_ascii=False), encoding="utf-8")
             output_dir = root / "renders"
-            def fake_render(_script, target, **kwargs):
-                self.assertEqual(kwargs["card_duration_seconds"], 10)
+            def fake_render(_video, target, _ffmpeg, *, narrated):
+                self.assertFalse(narrated)
                 target.write_bytes(b"fake-video")
-            with patch.object(cli, "render_shorts_video", side_effect=fake_render) as renderer:
+            with patch.object(cli, "render_news_video", side_effect=fake_render) as renderer:
                 outputs = cli.render_brief(source, output_dir)
                 self.assertEqual(renderer.call_count, 2)
             self.assertEqual(len(outputs), 2)

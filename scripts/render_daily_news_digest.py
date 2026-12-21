@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Render a today's finalized news brief as one or two silent Shorts previews.
-
-This local command never uploads, publishes, or calls an external API.
-"""
+"""Render today's finalized news brief as one or two Shorts previews."""
 
 from __future__ import annotations
 
@@ -18,10 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from content_engine.news_digest_shorts import (
-    NewsDigestPlanError, build_news_digest_storyboard, video_to_shorts_script,
-)
-from content_engine.shorts_renderer import ShortsRenderError, render_shorts_video
+from content_engine.narrated_news import render_news_video
+from content_engine.news_digest_shorts import NewsDigestPlanError, build_news_digest_storyboard
+from content_engine.shorts_renderer import ShortsRenderError
 
 
 def render_brief(input_path: Path, output_dir: Path, *, ffmpeg_path: str = "ffmpeg", narrated: bool = False) -> list[Path]:
@@ -42,13 +38,8 @@ def render_brief(input_path: Path, output_dir: Path, *, ffmpeg_path: str = "ffmp
     with tempfile.TemporaryDirectory(prefix="tak-news-render-", dir=output_dir) as temporary:
         temporary_dir = Path(temporary)
         for video, (video_target, caption_target) in zip(plan["videos"], targets):
-            script = video_to_shorts_script(video)
             staged_video = temporary_dir / video_target.name
-            if narrated:
-                from content_engine.narrated_news import render_narrated_news
-                render_narrated_news(video, staged_video, ffmpeg_path)
-            else:
-                render_shorts_video(script, staged_video, ffmpeg_path=ffmpeg_path, card_duration_seconds=10)
+            render_news_video(video, staged_video, ffmpeg_path, narrated=narrated)
             caption = video["title"] + "\n\n" + "\n\n".join(
                 f"{story['number']}. {story['headline']}\n{story['narration_draft']}\n원문: {story['source_url']}\n발행일: {story['published']}"
                 for story in video["stories"]

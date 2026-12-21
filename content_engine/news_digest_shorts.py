@@ -55,7 +55,7 @@ def build_news_digest_storyboard(finalized: dict, *, today: date) -> dict:
             "source_url": source, "published": published,
             "needs_shortening": len(summary) > 80 or len(title) > 70 or len(title) + len(summary) > 110,
         })
-    groups = [stories] if len(stories) <= 5 else [stories[: (len(stories) + 1) // 2], stories[(len(stories) + 1) // 2 :]]
+    groups = [stories] if len(stories) <= 6 else [stories[: (len(stories) + 1) // 2], stories[(len(stories) + 1) // 2 :]]
     videos = []
     for number, group in enumerate(groups, 1):
         videos.append({

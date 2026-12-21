@@ -4,7 +4,19 @@ from unittest import TestCase
 from unittest.mock import Mock
 from pathlib import Path
 
-from scripts.run_daily_news_shorts import upload_one
+from scripts.run_daily_news_shorts import news_summary, upload_one
+
+
+class DailyNewsSummaryTests(TestCase):
+    def test_summary_skips_photo_caption_for_actual_news_detail(self):
+        title = "지역 철도 공사 착수"
+        caption = "▲ 관계자(가운데)가 사업 현장에서 발언하고 있다."
+        fact = "두 역을 잇는 구간의 공사가 내년 상반기에 시작된다."
+        self.assertEqual(news_summary(f"{caption} {fact}", title), fact)
+        self.assertEqual(news_summary(caption, title), "")
+        self.assertEqual(news_summary("철도 공사 관계자는 다음 달에 더 구체적인 내용을...", title), "")
+        self.assertEqual(news_summary("지역 철도 공사 현장에서 작업자들이 선로를 살펴보는 모습.", title), "")
+        self.assertEqual(news_summary("홍길동 기자" + fact, title), fact)
 
 
 class DailyShortsUploadTests(TestCase):
