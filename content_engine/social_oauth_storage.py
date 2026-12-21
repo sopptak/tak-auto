@@ -64,6 +64,10 @@ class PostgresOAuthTokenVault(OAuthTokenVault):
         with self._transaction():
             super().save(*args, **kwargs)
 
+    def refresh_tiktok_access(self, *args, **kwargs):
+        with self._transaction():
+            return super().refresh_tiktok_access(*args, **kwargs)
+
     def disconnect(self, platform):
         with self._transaction():
             return super().disconnect(platform)

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.fernet import Fernet
@@ -215,6 +216,21 @@ class SocialOAuthTests(unittest.TestCase):
         with self.assertRaises(SocialOAuthError):
             after_restart.save("youtube_shorts", {"access_token": "another"}, {"account_id": "two"})
         self.assertEqual(after_restart.get("youtube_shorts")["account_id"], "one")
+
+    def test_tiktok_refresh_rotates_tokens_without_changing_the_connection_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = OAuthTokenVault(Path(directory) / "tokens.enc", self.key)
+            vault.save("tiktok", {"access_token": "old", "refresh_token": "first"},
+                       {"account_id": "same"}, scopes="video.upload,user.info.basic")
+            when = vault.get("tiktok")["connected_at"]
+            rotated = {"access_token": "new", "refresh_token": "second",
+                       "expires_in": 7200, "scope": "video.upload,user.info.basic"}
+            exchange = Mock(return_value=rotated)
+            self.assertEqual(vault.refresh_tiktok_access("same", "old", exchange), "new")
+            self.assertEqual(vault.refresh_tiktok_access("same", "old", exchange), "new")
+            exchange.assert_called_once_with("first", "same")
+            row = vault.get("tiktok")
+            self.assertEqual((row["refresh_token"], row["connected_at"]), ("second", when))
 
     def test_vault_rejects_first_youtube_connection_without_refresh_token(self):
         with tempfile.TemporaryDirectory() as directory:

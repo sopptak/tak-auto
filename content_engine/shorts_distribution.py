@@ -10,7 +10,8 @@ import jwt
 
 from scripts.review_and_send_short import MODES, destinations, digest, linked, print_review
 
-from .social_oauth import _fernet
+from .social_oauth import SocialOAuthClient, SocialOAuthError, TOKEN_FILE_NAME, _fernet
+from .social_oauth_storage import open_social_token_vault
 from .tiktok_publisher import TikTokAPIError, TikTokClient, TikTokPublishRejectedError
 
 PURPOSE = "tak-auto-shorts-distribution"
@@ -103,11 +104,21 @@ def lookup_latest_tiktok_request(account, store, *, data_dir):
     if not request_id:
         return {"state": "no_attempt"}
     row = linked("tiktok", "video.upload", account["id"], data_dir=data_dir)
-    client = TikTokClient(access_token=row["access_token"], open_id=account["id"])
+    rejected_token = row["access_token"]
     try:
-        result = client.get_draft_status(request_id)
+        result = TikTokClient(access_token=rejected_token, open_id=account["id"]).get_draft_status(request_id)
     except TikTokAPIError as error:
-        return {"state": "check_provider", "id": request_id, "reason": error.code}
+        if error.code != "access_token_invalid":
+            return {"state": "check_provider", "id": request_id, "reason": error.code}
+        try:
+            vault = open_social_token_vault(data_dir / TOKEN_FILE_NAME, os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
+            refreshed = vault.refresh_tiktok_access(account["id"], rejected_token, SocialOAuthClient().refresh_tiktok)
+        except SocialOAuthError:
+            return {"state": "check_provider", "id": request_id, "reason": "tiktok_reconnect_required"}
+        try:
+            result = TikTokClient(access_token=refreshed, open_id=account["id"]).get_draft_status(request_id)
+        except TikTokAPIError as retry_error:
+            return {"state": "check_provider", "id": request_id, "reason": retry_error.code}
     return {"state": _TIKTOK_DRAFT_STATES.get(result.status, "check_provider"),
             "id": request_id, "reason": result.reason, "uploaded_bytes": result.uploaded_bytes}
 

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 import secrets
@@ -302,6 +303,34 @@ class OAuthTokenVault:
         with self._lock:
             return self._load().get(platform)
 
+    def refresh_tiktok_access(self, account_id: str, rejected_token: str, exchange) -> str:
+        with self._lock:
+            rows = self._load()
+            record = rows.get("tiktok") or {}
+            scopes = set(re.split(r"[,\s]+", str(record.get("granted_scopes", ""))))
+            if record.get("account_id") != account_id or "video.upload" not in scopes:
+                raise SocialOAuthError("기존 초안을 전송한 TikTok 계정을 다시 연결하세요.")
+            current = record.get("access_token")
+            if isinstance(current, str) and current and current != rejected_token:
+                return current
+            refresh = record.get("refresh_token")
+            if not isinstance(refresh, str) or not refresh:
+                raise SocialOAuthError("TikTok 연결을 다시 승인해야 합니다.")
+            tokens = exchange(refresh, account_id)
+            expiry = _safe_int(tokens.get("expires_in"))
+            if expiry <= 0 or not tokens.get("refresh_token"):
+                raise SocialOAuthError("갱신된 TikTok 인증 정보가 올바르지 않습니다.")
+            returned_scopes = set(re.split(r"[,\s]+", str(tokens.get("scope", "")))) - {""}
+            if returned_scopes:
+                scopes &= returned_scopes
+            if "video.upload" not in scopes:
+                raise SocialOAuthError("TikTok 초안 조회 권한이 갱신되지 않았습니다.")
+            record.update(access_token=tokens["access_token"], refresh_token=tokens["refresh_token"],
+                          expires_at=(datetime.now(timezone.utc) + timedelta(seconds=expiry)).isoformat(),
+                          granted_scopes=" ".join(sorted(scopes - {""})))
+            self._save(rows)
+            return str(record["access_token"])
+
     def public_connections(self) -> dict[str, dict[str, str]]:
         with self._lock:
             rows = self._load()
@@ -406,6 +435,21 @@ class SocialOAuthClient:
                  request_json: Callable[..., dict[str, object]] = _json_request):
         self.environ = os.environ if environ is None else environ
         self.request_json = request_json
+
+    def refresh_tiktok(self, refresh_token: str, account_id: str) -> dict[str, object]:
+        provider = PROVIDERS["tiktok"]
+        client_key = self.environ.get(provider.client_id_env, "").strip()
+        secret = self.environ.get(provider.client_secret_env, "").strip()
+        if not client_key or not secret:
+            raise SocialOAuthError("TikTok 앱 연결 설정을 확인하세요.")
+        raw = self.request_json("POST", "https://open.tiktokapis.com/v2/oauth/token/", fields={
+            "client_key": client_key, "client_secret": secret,
+            "grant_type": "refresh_token", "refresh_token": refresh_token,
+        })
+        payload = raw["data"] if isinstance(raw.get("data"), dict) else raw
+        if payload.get("open_id") != account_id:
+            raise SocialOAuthError("갱신된 TikTok 계정이 기존 연결과 다릅니다.")
+        return self._token_fields(payload)
 
     def authorization_url(self, platform: str, redirect_uri: str, state: str, verifier: str = "") -> str:
         provider = PROVIDERS.get(platform)

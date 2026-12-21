@@ -7,7 +7,9 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
-from content_engine.shorts_distribution import _upload_key, dispatch_review, lookup_tiktok_draft, open_review, prepare_review, review_targets
+from content_engine.shorts_distribution import (
+    _upload_key, dispatch_review, lookup_latest_tiktok_request, lookup_tiktok_draft, open_review, prepare_review, review_targets,
+)
 from scripts import run_trend_content_mvp as web
 
 
@@ -150,6 +152,26 @@ class DistributionWebTests(TestCase):
         html = handler._shorts_distribution_response.call_args.args[0]
         self.assertIn("받은편지함", html)
         self.assertNotIn("/shorts-distribution/approve", html)
+
+    def test_receipt_lookup_refreshes_expired_access_and_checks_the_same_request(self):
+        from content_engine.tiktok_publisher import TikTokAPIError, TikTokDraftStatus
+
+        store = Mock()
+        store.latest_tiktok_request.return_value = "original-receipt"
+        with patch("content_engine.shorts_distribution.linked", return_value={"access_token": "expired"}), \
+                patch("content_engine.shorts_distribution.open_social_token_vault") as vault, \
+                patch("content_engine.shorts_distribution.TikTokClient") as client:
+            vault.return_value.refresh_tiktok_access.return_value = "refreshed"
+            client.return_value.get_draft_status.side_effect = [
+                TikTokAPIError("expired", code="access_token_invalid"), TikTokDraftStatus("SEND_TO_USER_INBOX"),
+            ]
+            result = lookup_latest_tiktok_request(self.targets["tiktok"], store, data_dir=self.asset.path.parent)
+            self.assertEqual(result["state"], "inbox_draft")
+            self.assertEqual([c.args for c in client.return_value.get_draft_status.call_args_list],
+                             [("original-receipt",), ("original-receipt",)])
+            self.assertEqual(client.call_args.kwargs["access_token"], "refreshed")
+            client.return_value.send_video_draft.assert_not_called()
+            client.return_value.resume_video_draft.assert_not_called()
 
     def test_tiktok_resume_requires_stored_session_and_keeps_the_same_request(self):
         from datetime import datetime, timedelta, timezone
