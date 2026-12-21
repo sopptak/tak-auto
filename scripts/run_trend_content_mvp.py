@@ -3394,6 +3394,9 @@ def create_handler():
                 self._respond(json.dumps(_health_payload(local_bind=local_bind)), content_type="application/json; charset=utf-8")
                 return
             request_path = urlparse(self.path).path
+            if request_path == "/internal/daily-news/review-status":
+                self._handle_scheduled_news_status()
+                return
             media_prefix = "/media/assets/"
             if request_path.startswith(media_prefix):
                 self._serve_media_asset(request_path[len(media_prefix):])
@@ -3737,6 +3740,34 @@ def create_handler():
                 self._shorts_distribution_selection(str(error), 400)
             except (DocumentStoreError, SocialOAuthError, RuntimeError, OSError):
                 self._shorts_distribution_selection("전송 환경 또는 결과를 확인할 수 없습니다. 재전송 전 각 계정을 확인하세요.", 503)
+
+        def _handle_scheduled_news_status(self):
+            from content_engine.scheduled_news_upload import REVIEW_AUDIENCE, authorize_workflow
+
+            def respond(payload, status=200):
+                self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
+
+            if not authorize_workflow(self.headers.get("Authorization", ""), audience=REVIEW_AUDIENCE):
+                respond({"error": "GitHub workflow authorization required."}, 403)
+                return
+            day = datetime.now(KST).date()
+            if parse_qs(urlparse(self.path).query).get("date") != [day.isoformat()]:
+                respond({"error": "The review date must match the current date in Korea."}, 400)
+                return
+            try:
+                store = _daily_news_review_store()
+                if store is None:
+                    raise DocumentStoreError("Daily news review storage is unavailable.")
+                review = store.today(day)
+            except (DocumentStoreError, OSError):
+                respond({"error": "Could not read the daily news review."}, 503)
+                return
+            if review is None:
+                respond({"status": "review_pending", "date": day.isoformat()})
+            else:
+                respond({"status": "review_ready", **{
+                    key: review[key] for key in ("date", "asset_id", "article_count")
+                }})
 
         def _handle_scheduled_news_prepare(self):
             from content_engine.daily_news_review import prepare_scheduled_news

@@ -15,7 +15,7 @@ import unittest
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from content_engine.publishing_queue import PublishUncertainError, PublishingQueue
 from scripts import run_trend_content_mvp as app
@@ -72,6 +72,37 @@ class MediaAssetRouteTests(unittest.TestCase):
         self.assertIn("첫 업로드 공개 범위 · 비공개", html)
         self.assertIn('id="shorts-video" controls', html)
         self.assertNotIn("/queue/approve", html)
+
+    def test_daily_news_status_reads_only_the_current_day_after_workflow_auth(self):
+        today = datetime.now(app.KST).date()
+        url = self.base_url + "/internal/daily-news/review-status?date="
+        store = SimpleNamespace(today=Mock(return_value=None))
+        token = "Bearer review-workflow"
+        request = Request(url + today.isoformat(), headers={"Authorization": token})
+        with patch("content_engine.scheduled_news_upload.authorize_workflow",
+                   side_effect=lambda header, **_: header == token) as authorize, \
+                patch.object(app, "_daily_news_review_store", return_value=store):
+            with self.assertRaises(HTTPError) as denied:
+                urlopen(url + today.isoformat(), timeout=5)
+            self.assertEqual(denied.exception.code, 403)
+            denied.exception.close()
+            old_day = Request(url + (today - timedelta(days=1)).isoformat(), headers={"Authorization": token})
+            with self.assertRaises(HTTPError) as stale:
+                urlopen(old_day, timeout=5)
+            self.assertEqual(stale.exception.code, 400)
+            stale.exception.close()
+            store.today.assert_not_called()
+            with urlopen(request, timeout=5) as response:
+                self.assertEqual(json.load(response), {"status": "review_pending", "date": today.isoformat()})
+            store.today.return_value = {
+                "date": today.isoformat(), "asset_id": "a" * 32, "article_count": 5, "size_bytes": 4000,
+            }
+            with urlopen(request, timeout=5) as response:
+                self.assertEqual(json.load(response), {
+                    "status": "review_ready", "date": today.isoformat(), "asset_id": "a" * 32, "article_count": 5,
+                })
+        self.assertTrue(all(call.kwargs["audience"] == "tak-auto-daily-news-review" for call in authorize.call_args_list))
+        self.assertEqual([call.args for call in store.today.call_args_list], [(today,), (today,)])
 
     def test_youtube_upload_uses_reviewed_bytes_and_claims_private_upload_once(self):
         clip = b"\x00\x00\x00\x0cftypisomvideo-for-test"
