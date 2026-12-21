@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "7 0 * * *" # 09:07 Asia/Seoul
+    - cron: "27 0 * * *" # 09:27 catch-up
+    - cron: "47 0 * * *" # 09:47 catch-up
+    - cron: "17 1 * * *" # 10:17 catch-up
 
 permissions:
   contents: read
@@ -50,12 +53,55 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
               print("NEWS_DATE=" + today.isoformat(), file=handle)
           PY
+      - name: Check whether today's video is already ready for approval
+        id: review_status
+        run: |
+          python - <<'PY'
+          import json, os, time
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          day = os.environ["NEWS_DATE"]
+          oidc_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&" + urlencode({"audience": "tak-auto-daily-news-review"})
+          status_url = "https://tak-auto-trend-factory.onrender.com/internal/daily-news/review-status?" + urlencode({"date": day})
+          for attempt in range(3):
+              try:
+                  token_request = Request(oidc_url, headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+                  with urlopen(token_request, timeout=20) as response:
+                      token = json.load(response)["value"]
+                  request = Request(status_url, headers={"Authorization": "Bearer " + token})
+                  with urlopen(request, timeout=90) as response:
+                      status = json.load(response)
+                  break
+              except (HTTPError, URLError, TimeoutError) as error:
+                  if isinstance(error, HTTPError) and error.code not in {429, 502, 503, 504}:
+                      raise SystemExit(f"Dashboard review status returned HTTP {error.code}.") from None
+                  if attempt == 2:
+                      raise SystemExit("Dashboard review status remained unavailable after three checks.") from None
+                  time.sleep(5 * (attempt + 1))
+
+          if status.get("date") != day or status.get("status") not in {"review_pending", "review_ready"}:
+              raise SystemExit("Unexpected dashboard review status.")
+          ready = status["status"] == "review_ready"
+          if ready and (not status.get("asset_id") or type(status.get("article_count")) is not int
+                        or not 5 <= status["article_count"] <= 10):
+              raise SystemExit("Prepared video record is incomplete.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"ready={str(ready).lower()}", file=output)
+          if ready:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  print(f"오늘의 1분뉴스 | {day} KST · 기존 영상 검토 가능", file=summary)
+                  print(f"\n뉴스 {status['article_count']}건 · 영상 1편 · [대시보드 검토](https://tak-auto-trend-factory.onrender.com/#shorts-workspace)", file=summary)
+          PY
       - name: Install video dependencies
+        if: steps.review_status.outputs.ready == 'false'
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-cjk
           python -m pip install -r requirements.txt edge-tts==7.4.0
       - name: Prepare one video for approval
+        if: steps.review_status.outputs.ready == 'false'
         run: |
           python scripts/run_daily_news_shorts.py --count 5 --output-dir "$RUNNER_TEMP/tak-auto-news" --expected-date "$NEWS_DATE" > "$RUNNER_TEMP/news.json"
           python - <<'PY'
