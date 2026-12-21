@@ -42,7 +42,7 @@ def review_targets(connections):
 
 def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id=""):
     if mode in {"public", "daily_public"}:
-        include_tiktok = mode == "daily_public" or "tiktok" in selected
+        include_tiktok = mode == "public" and "tiktok" in selected
         selected = [*PUBLIC_PLATFORMS, *(("tiktok",) if include_tiktok else ())]
         if any(key not in configs for key in selected):
             raise ValueError("일괄 배포에 필요한 연결 계정과 전송 권한을 확인하세요.")

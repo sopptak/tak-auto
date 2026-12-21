@@ -3687,7 +3687,7 @@ def create_handler():
                             raise ValueError("오늘 날짜의 뉴스 쇼츠를 다시 불러오세요.")
                         asset = _media_asset_store().get_asset(daily["asset_id"])
                         draft, ticket = prepare_review(
-                            asset, ["tiktok"], configs, daily["title"], daily["caption"],
+                            asset, [], configs, daily["title"], daily["caption"],
                             _LOCAL_CSRF_TOKEN.encode(), mode="daily_public",
                         )
                         self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))

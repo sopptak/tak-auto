@@ -100,7 +100,7 @@ button:disabled{{opacity:.5}}video{{display:block;max-height:52vh;max-width:100%
 def _daily_news_card(daily_news, configs, csrf):
     if not daily_news:
         return "<section><h2>오늘의 1분뉴스</h2><p>아직 오늘의 검토 영상이 없습니다. 한국시간 오전 9시 7분에 준비를 시작합니다.</p></section>"
-    missing = [label for key, label in LABELS.items() if key not in configs]
+    missing = [LABELS[key] for key in PUBLIC_PLATFORMS if key not in configs]
     if missing:
         action = f'<p>연결이 필요한 계정 · {escape(", ".join(missing))}</p>'
     else:
@@ -110,7 +110,7 @@ def _daily_news_card(daily_news, configs, csrf):
 <button type="submit" name="mode" value="daily_public">오늘 뉴스 배포 검토</button></form>'''
     return f'''<section><h2>{escape(daily_news["title"])}</h2>
 <p>뉴스 {daily_news["article_count"]}건 · 영상 1편 · 검토 가능</p>
-<p>YouTube·Threads·Instagram 게시 및 TikTok 초안 전송</p>{action}</section>'''
+<p>검토 후 YouTube·Threads·Instagram에 공개 게시</p>{action}</section>'''
 
 
 def selection(assets, configs, csrf, message="", *, daily_news=None):
