@@ -71,6 +71,15 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
     def read_upload(self, key: str):
         return self._read_state(self._upload_db_key(key))
 
+    def latest_tiktok_request(self) -> str | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                """select payload ->> 'request_id' from tak_auto_private.youtube_shorts_state
+                   where key like 'upload:%' and payload ->> 'request_id' <> ''
+                   order by updated_at desc, key desc limit 1""",
+            ).fetchone()
+        return row[0] if row else None
+
     def claim_tiktok_auth_retry(self, key: str, reconnected_at: str) -> bool:
         """Reclaim only a rejected initialization after the same account reconnected."""
         with self._connection() as connection:

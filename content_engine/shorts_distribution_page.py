@@ -148,6 +148,7 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
 <button type="submit">전송 전 검토</button>
 <button type="submit" name="mode" value="public"{public_disabled}>일괄 공개 검토</button>
 <button type="submit" name="mode" value="tiktok_status" formnovalidate>TikTok 초안 상태 확인</button>
+<button type="submit" name="mode" value="tiktok_latest_status" formnovalidate>최근 TikTok 접수 조회</button>
 <p>YouTube · Threads · Instagram 게시를 한 번에 승인합니다. TikTok을 선택하면 받은편지함 초안도 함께 전송합니다.</p></form>'''
 
 
@@ -200,6 +201,13 @@ def _tiktok_status_form(asset_id, csrf, *, can_resume=False):
 
 
 def tiktok_status(asset, result, csrf):
+    if asset is None:
+        return f'''<section><h2>TikTok 초안 상태</h2>
+<p>최근 접수 조회</p><p role="status">{_result_text(result)}</p>
+<form action="/shorts-distribution/review" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<button type="submit" name="mode" value="tiktok_latest_status">최근 TikTok 접수 다시 조회</button></form>
+</section><a href="/#shorts-workspace">쇼츠 배포 검토로 돌아가기</a>'''
     missing = "<p>이전 접수에 업로드 주소가 저장되지 않아 이어 보낼 수 없습니다.</p>" if result.get("session_missing") else ""
     replacement = ""
     if result.get("can_replace"):

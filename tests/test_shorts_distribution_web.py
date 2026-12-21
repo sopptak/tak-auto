@@ -128,6 +128,29 @@ class DistributionWebTests(TestCase):
             client.return_value.send_video_draft.assert_not_called()
         store.claim_upload.assert_not_called()
 
+    def test_latest_tiktok_receipt_can_be_checked_without_a_video_or_any_send(self):
+        from content_engine.tiktok_publisher import TikTokDraftStatus
+
+        handler = self.handler(mode="tiktok_latest_status")
+        vault = Mock()
+        vault.store.latest_tiktok_request.return_value = "original-receipt"
+        with patch.object(web, "_youtube_channel_vault", return_value=vault), \
+                patch.object(web, "_media_asset_store") as assets, \
+                patch("content_engine.shorts_distribution.linked", return_value={"access_token": "token"}), \
+                patch("content_engine.shorts_distribution.TikTokClient") as client, \
+                patch("content_engine.shorts_distribution.dispatch_review") as send:
+            client.return_value.get_draft_status.return_value = TikTokDraftStatus("SEND_TO_USER_INBOX")
+            handler._handle_shorts_distribution(approve=False)
+            client.return_value.get_draft_status.assert_called_once_with("original-receipt")
+            client.return_value.send_video_draft.assert_not_called()
+            client.return_value.resume_video_draft.assert_not_called()
+            assets.assert_not_called()
+            send.assert_not_called()
+        vault.store.claim_upload.assert_not_called()
+        html = handler._shorts_distribution_response.call_args.args[0]
+        self.assertIn("받은편지함", html)
+        self.assertNotIn("/shorts-distribution/approve", html)
+
     def test_tiktok_resume_requires_stored_session_and_keeps_the_same_request(self):
         from datetime import datetime, timedelta, timezone
         from cryptography.fernet import Fernet

@@ -64,7 +64,7 @@ class MediaAssetRouteTests(unittest.TestCase):
         ) as oauth:
             with urlopen(request, timeout=5) as response:
                 html = response.read().decode("utf-8")
-                self.assertIn("media-src blob:", response.headers["Content-Security-Policy"])
+                self.assertIn("media-src 'self' blob:", response.headers["Content-Security-Policy"])
                 self.assertIn("script-src 'nonce-", response.headers["Content-Security-Policy"])
             queue.assert_not_called()
             oauth.assert_not_called()

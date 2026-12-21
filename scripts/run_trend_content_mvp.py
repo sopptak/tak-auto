@@ -3635,7 +3635,9 @@ def create_handler():
 
         def _handle_shorts_distribution(self, approve):
             from shutil import copyfile
-            from content_engine.shorts_distribution import dispatch_review, lookup_tiktok_draft, open_review, prepare_review
+            from content_engine.shorts_distribution import (
+                dispatch_review, lookup_latest_tiktok_request, lookup_tiktok_draft, open_review, prepare_review,
+            )
             from content_engine.shorts_distribution_page import confirmation, receipt, tiktok_status
             from scripts.review_and_send_short import digest
 
@@ -3686,6 +3688,14 @@ def create_handler():
                             _LOCAL_CSRF_TOKEN.encode(), mode="daily_public",
                         )
                         self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
+                        return
+                    if mode == "tiktok_latest_status":
+                        if "tiktok" not in configs:
+                            raise ValueError("상태를 확인하려면 초안을 전송한 TikTok 계정을 연결하세요.")
+                        result = lookup_latest_tiktok_request(
+                            configs["tiktok"], _youtube_channel_vault().store, data_dir=DATA_DIR,
+                        )
+                        self._shorts_distribution_response(tiktok_status(None, result, _LOCAL_CSRF_TOKEN))
                         return
                     asset = _media_asset_store().get_asset(field("asset"))
                     if mode in {"tiktok_status", "tiktok_resume", "tiktok_replacement"}:

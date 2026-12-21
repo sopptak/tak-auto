@@ -91,6 +91,27 @@ def _tiktok_replacement_allowed(previous, result):
             and result.uploaded_bytes == 0 and result.status == "PROCESSING_UPLOAD")
 
 
+_TIKTOK_DRAFT_STATES = {
+    "SEND_TO_USER_INBOX": "inbox_draft", "PUBLISH_COMPLETE": "posted_in_app",
+    "FAILED": "failed", "PROCESSING_UPLOAD": "processing", "PROCESSING_DOWNLOAD": "processing",
+}
+
+
+def lookup_latest_tiktok_request(account, store, *, data_dir):
+    """Read the provider status of an existing receipt even if its MP4 is unavailable."""
+    request_id = store.latest_tiktok_request()
+    if not request_id:
+        return {"state": "no_attempt"}
+    row = linked("tiktok", "video.upload", account["id"], data_dir=data_dir)
+    client = TikTokClient(access_token=row["access_token"], open_id=account["id"])
+    try:
+        result = client.get_draft_status(request_id)
+    except TikTokAPIError as error:
+        return {"state": "check_provider", "id": request_id, "reason": error.code}
+    return {"state": _TIKTOK_DRAFT_STATES.get(result.status, "check_provider"),
+            "id": request_id, "reason": result.reason, "uploaded_bytes": result.uploaded_bytes}
+
+
 def lookup_tiktok_draft(asset, account, store, *, data_dir, resume=False):
     """Read or explicitly continue an existing TikTok upload for this account and file."""
     identity = {"targets": {"tiktok": account["id"]}, "sha256": digest(asset.path)}
@@ -147,9 +168,7 @@ def lookup_tiktok_draft(asset, account, store, *, data_dir, resume=False):
                 store.release_tiktok_transfer(key, lease_id)
         return {"state": "resume_unavailable", "id": request_id}
 
-    states = {"SEND_TO_USER_INBOX": "inbox_draft", "PUBLISH_COMPLETE": "posted_in_app",
-              "FAILED": "failed", "PROCESSING_UPLOAD": "processing", "PROCESSING_DOWNLOAD": "processing"}
-    status = {"state": states[result.status], "id": request_id,
+    status = {"state": _TIKTOK_DRAFT_STATES.get(result.status, "check_provider"), "id": request_id,
               "reason": result.reason or (previous.get("tiktok_error") if result.status == "PROCESSING_UPLOAD" else ""),
               "uploaded_bytes": result.uploaded_bytes}
     if can_resume:

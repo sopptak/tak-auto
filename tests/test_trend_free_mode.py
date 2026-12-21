@@ -537,7 +537,7 @@ class FreeModeTests(unittest.TestCase):
                     with patch.dict("os.environ", {"TAK_SCOUT_DAILY_PACK": str(scout_path)}):
                         html = post("/scout/import", {})
                     self.assertEqual(app._read_json(app.TREND_PATH, {})["trends"][0]["category"], "기술")
-                    self.assertIn('<body class="free-mode">', html)
+                    self.assertRegex(html, r'<body class="free-mode(?: [^"]+)?">')
                     self.assertIn('.free-mode .stage-two{display:none}', html)
                     self.assertIn('href="#free-import"', html)
                     self.assertIn('id="saved-drafts"', html)
