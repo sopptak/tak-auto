@@ -2,11 +2,7 @@ name: Daily news Shorts review
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "7 0 * * *" # 09:07 Asia/Seoul
-    - cron: "27 0 * * *" # 09:27 catch-up
-    - cron: "47 0 * * *" # 09:47 catch-up
-    - cron: "17 1 * * *" # 10:17 catch-up
+  # Paused by request. Manual runs require re-enabling this workflow.
 
 permissions:
   contents: read
