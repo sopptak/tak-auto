@@ -59,7 +59,7 @@ from content_engine.youtube_shorts_workflow import (
 from scripts.run_publishing_queue import start_scheduler
 from tak_brain.models import KnowledgeRecord
 from tak_scout.perplexity_research import PerplexityResearchProvider
-from tak_scout.perplexity_material_search import MaterialSearchError, find_material, is_article_link, same_article
+from tak_scout.perplexity_material_search import MaterialSearchError, distinct_articles, find_material, is_article_link, same_article
 from tak_scout.trend_discovery import TrendDiscovery, TrendItem, discover_trends
 
 KST = ZoneInfo("Asia/Seoul")
@@ -2334,6 +2334,9 @@ def _page(
             ]}
         paid_candidates = latest_search.get("rows") or search_trial.get("rows", [])
         if latest_search.get("rows"):
+            paid_candidates = distinct_articles(paid_candidates)
+            if len(paid_candidates) < len(latest_search["rows"]):
+                latest_search = {**latest_search, "notice": f"같은 소식의 기사를 모아 Perplexity 소재 {len(paid_candidates)}개를 표시합니다."}
             search_trial = {"rows": paid_candidates, "baseline": _free_article_baseline(report)}
         trends = [*trends, *paid_candidates]
     daily_rows = _daily_news_summary_rows(report)

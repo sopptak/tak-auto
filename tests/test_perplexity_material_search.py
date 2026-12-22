@@ -2,7 +2,7 @@ from datetime import date
 import unittest
 from unittest.mock import patch
 
-from tak_scout.perplexity_material_search import find_material
+from tak_scout.perplexity_material_search import distinct_articles, find_material
 
 
 TODAY = date(2026, 12, 21)
@@ -13,6 +13,18 @@ def article(title, url, *, published="2026-12-21", snippet="발표 기관은 지
 
 
 class PerplexityMaterialSearchTests(unittest.TestCase):
+    def test_rewrites_of_the_same_report_do_not_repeat_in_saved_results(self):
+        payload = [
+            "경매 넘어간 서울 집 두 달 새 57% 폭증",
+            "삼전·닉스, 반도체 투자 가속페달…올해 120조원대 전망",
+            "삼성전자·SK하이닉스, 반도체 투자 120조…내년 더 늘린다",
+            "서울 집합건물 경매 매각 두 달 새 57% 급증",
+            "서울 부동산 전세 보증 신청 57% 증가",
+        ]
+        rows = [{"keyword": title, "source_urls": [f"https://news-{index}.example/article"]}
+                for index, title in enumerate(payload)]
+        self.assertEqual(distinct_articles(rows), [rows[0], rows[1], rows[4]])
+
     def test_recent_originals_beat_general_ranked_results(self):
         primary = article("전세보증 지원 확대 발표", "https://www.molit.go.kr/briefing/view?id=16",
                           snippet="21일 공개한 제도 개편으로 최대 300만 원을 지원하고 2월부터 신청을 받습니다.")

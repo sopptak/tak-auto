@@ -34,6 +34,8 @@ NEWS_HOSTS = {
 OFFICIAL_HOSTS = {"bok.or.kr", "reb.or.kr", "hf.go.kr", "fss.or.kr", "kostat.go.kr", "kosis.kr", "khug.or.kr"}
 DETAIL = re.compile(r"\d[\d,.]*\s*(?:%p?|퍼센트|만\s*원|억\s*원|조\s*원|원|건|가구|세대|개소|년|월|일)")
 EVENT = re.compile(r"발표|시행|개정|확정|공시|접수|낙찰|변경|인상|인하|공급|배정|수주|집계")
+HEADLINE_FACT = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(%p?|조|억|만\s*원|건|가구|세대)")
+HEADLINE_TOPIC = re.compile(r"경매|낙찰|반도체|데이터센터|수출|수입|대출|금리|전세|공급|실거래|미분양|청약|공실|임대료|물가|공시|고용|연금")
 
 
 class MaterialSearchError(RuntimeError):
@@ -96,7 +98,26 @@ def same_article(left: dict, right: dict) -> bool:
     if left_urls.intersection(article_url_key(url) for url in right["source_urls"]):
         return True
     a, b = candidate_key(left), candidate_key(right)
-    return bool(a and (a == b or (min(len(a), len(b)) >= 16 and SequenceMatcher(None, a, b).ratio() >= .88)))
+    if a and (a == b or (min(len(a), len(b)) >= 16 and SequenceMatcher(None, a, b).ratio() >= .88)):
+        return True
+
+    def story_signals(title):
+        words = set(re.findall(r"[가-힣a-z]{2,}", title.casefold()))
+        facts = {(number.replace(",", ""), unit.replace(" ", ""))
+                 for number, unit in HEADLINE_FACT.findall(title)}
+        return words, facts, set(HEADLINE_TOPIC.findall(title))
+
+    left_words, left_facts, left_topics = story_signals(left["keyword"])
+    right_words, right_facts, right_topics = story_signals(right["keyword"])
+    return bool(left_facts & right_facts and left_topics & right_topics and len(left_words & right_words) >= 2)
+
+
+def distinct_articles(items) -> list[dict]:
+    kept = []
+    for item in items:
+        if not any(same_article(item, previous) for previous in kept):
+            kept.append(item)
+    return kept
 
 
 def _article_score(host: str, path: str, title: str, snippet: str, age: int) -> int:
@@ -138,9 +159,7 @@ def find_material(key: str, today: date, safe_url, *, batch: int, baseline=()) -
         ranked.append((_article_score(host, path, title, snippet, (today - published).days), item))
 
     selected, overflow, used_hosts = [], [], {}
-    for _, item in sorted(ranked, key=lambda entry: -entry[0]):
-        if any(same_article(item, previous) for previous in selected + overflow):
-            continue
+    for item in distinct_articles(item for _, item in sorted(ranked, key=lambda entry: -entry[0])):
         host = item["source_name"]
         count = used_hosts.get(host, 0)
         (selected if count < 2 else overflow).append(item)
