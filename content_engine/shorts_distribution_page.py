@@ -21,6 +21,18 @@ RESULT_LABELS = {
 def controls_script(nonce):
     return f'''<script nonce="{nonce}">
 document.addEventListener("click", async (event) => {{
+  const copy = event.target.closest("[data-copy-tiktok]");
+  if (copy) {{
+    const caption = copy.parentElement.querySelector("textarea");
+    try {{
+      await navigator.clipboard.writeText(caption.value);
+      copy.textContent = "게시 문구 복사 완료";
+    }} catch {{
+      caption.focus();
+      caption.select();
+    }}
+    return;
+  }}
   if (event.target.id !== "register") return;
   const file = document.getElementById("mp4").files[0];
   const result = document.getElementById("upload-status");
@@ -59,6 +71,19 @@ document.addEventListener("submit", async (event) => {{
   const button = event.submitter || form.querySelector("button[type=submit]");
   button.disabled = true;
   try {{
+    const cover = form.querySelector("[data-shorts-cover]")?.files[0];
+    if (cover && [null, "public", "daily_public"].includes(data.get("mode"))) {{
+      if (!["image/jpeg", "image/png"].includes(cover.type) || cover.size > 2 * 1024 * 1024)
+        throw new Error("2MB 이하 JPG 또는 PNG 파일을 선택하세요.");
+      if (!data.get("asset")) throw new Error("썸네일을 등록할 영상을 먼저 선택하세요.");
+      const uploaded = await fetch("/shorts-distribution/cover-upload", {{
+        method: "POST", credentials: "same-origin", body: cover,
+        headers: {{"Content-Type": cover.type, "X-TAK-CSRF": data.get("_tak_csrf"), "X-Asset-ID": data.get("asset")}}
+      }});
+      const result = await uploaded.json();
+      if (!uploaded.ok) throw new Error(result.error || "썸네일을 등록하지 못했습니다.");
+      payload.cover_id = [result.cover_id];
+    }}
     const response = await fetch(form.getAttribute("action"), {{
       method: "POST", credentials: "same-origin",
       headers: {{"Content-Type": "application/json", "X-TAK-CSRF": data.get("_tak_csrf")}},
@@ -82,6 +107,11 @@ document.addEventListener("submit", async (event) => {{
 }});
 </script>'''
 
+def _cover_input():
+    return ('<label>썸네일 이미지 <input type="file" data-shorts-cover accept="image/jpeg,image/png"></label>'
+            '<small>선택 사항 · JPG/PNG 2MB 이하 · 세로 9:16 권장</small>')
+
+
 def page(body, *, nonce):
     return f'''<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>쇼츠 배포 검토</title>
@@ -99,7 +129,7 @@ button:disabled{{opacity:.5}}video{{display:block;max-height:52vh;max-width:100%
 
 def _daily_news_card(daily_news, configs, csrf):
     if not daily_news:
-        return "<section><h2>오늘의 1분뉴스</h2><p>아직 오늘의 검토 영상이 없습니다. 한국시간 오전 9시 7분에 준비를 시작합니다.</p></section>"
+        return "<section><h2>오늘의 1분뉴스</h2><p>오늘 검토할 뉴스 영상이 없습니다.</p></section>"
     missing = [LABELS[key] for key in PUBLIC_PLATFORMS if key not in configs]
     if missing:
         action = f'<p>연결이 필요한 계정 · {escape(", ".join(missing))}</p>'
@@ -107,6 +137,7 @@ def _daily_news_card(daily_news, configs, csrf):
         action = f'''<form action="/shorts-distribution/review" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="asset" value="{escape(daily_news["asset_id"], quote=True)}">
+{_cover_input()}
 <button type="submit" name="mode" value="daily_public">오늘 뉴스 배포 검토</button></form>'''
     return f'''<section><h2>{escape(daily_news["title"])}</h2>
 <p>뉴스 {daily_news["article_count"]}건 · 영상 1편 · 검토 가능</p>
@@ -142,6 +173,7 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
 <form action="/shorts-distribution/review" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <label for="asset">등록된 영상</label><select id="asset" name="asset" required>{"".join(items)}</select>
+{_cover_input()}
 <label for="title">제목</label><input id="title" name="title" required maxlength="100">
 <label for="caption">공통 설명</label><textarea id="caption" name="caption" maxlength="2200" rows="4"></textarea>
 <fieldset><legend>전송 대상</legend>{"".join(checks)}</fieldset>
@@ -166,9 +198,16 @@ def confirmation(draft, ticket, csrf):
                     f'<small>{escape(modes[key])}</small></li>'
                     for key, account in draft["accounts"].items())
     url = f'/shorts-distribution/media/{quote(draft["asset_id"], safe="")}'
+    cover = ""
+    if draft.get("cover_id"):
+        cover_url = f'/shorts-distribution/cover/{quote(draft["asset_id"], safe="")}/{quote(draft["cover_id"], safe="")}.jpg'
+        cover = (f'<figure><img src="{cover_url}" alt="게시용 썸네일" width="180" '
+                 'style="max-width:100%;max-height:320px;object-fit:contain"><figcaption>게시용 썸네일</figcaption></figure>'
+                 '<p>선택한 YouTube·Instagram에 적용합니다. Threads는 영상 프레임을 사용하고 '
+                 'TikTok은 초안을 연 뒤 앱에서 표지를 선택합니다.</p>')
     return f'''<section><h2>{escape(draft["title"])}</h2>
 <p>{escape(draft["filename"])}</p><video controls preload="metadata" src="{url}"></video>
-<p>{escape(draft["caption"]).replace(chr(10), "<br>")}</p><ul>{items}</ul>{replacement}</section>
+{cover}<p>{escape(draft["caption"]).replace(chr(10), "<br>")}</p><ul>{items}</ul>{replacement}</section>
 <form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
@@ -184,6 +223,12 @@ def _result_text(row):
         parts.append(f'접수 ID {escape(str(row["id"]))}')
     if row.get("reason"):
         parts.append(f'오류 코드 {escape(str(row["reason"]))}')
+    if row.get("cover") == "applied":
+        parts.append("썸네일 적용")
+    if row.get("cover") == "needs_check":
+        parts.append("썸네일 적용 확인 필요")
+    if row.get("cover") == "existing":
+        parts.append("기존 게시물 표지 유지")
     if row.get("uploaded_bytes") is not None:
         parts.append(f'TikTok 수신 용량 {row["uploaded_bytes"]:,}바이트')
     if row.get("upload_host"):
@@ -224,7 +269,19 @@ def tiktok_status(asset, result, csrf):
 <a href="/#shorts-workspace">쇼츠 배포 검토로 돌아가기</a>'''
 
 
-def receipt(results, *, asset_id="", csrf=""):
+def receipt(results, *, asset_id="", csrf="", draft=None):
     items = "".join(f'<li><b>{LABELS[key]}</b> · {_result_text(row)}</li>' for key, row in results.items())
     recheck = _tiktok_status_form(asset_id, csrf) if asset_id and "tiktok" in results else ""
-    return f'<section><h2>플랫폼별 결과</h2><ul>{items}</ul>{recheck}</section><a href="/shorts-distribution">다른 영상 검토</a>'
+    tiktok = ""
+    if draft and "tiktok" in results:
+        caption = draft.get("caption") or draft["title"]
+        if draft.get("cover_id"):
+            path = f'/shorts-distribution/cover/{quote(asset_id, safe="")}/{quote(draft["cover_id"], safe="")}.jpg'
+            cover = f'<p><a href="{path}" download="tiktok-cover.jpg">등록한 썸네일 내려받기</a></p>'
+        else:
+            cover = ""
+        tiktok = ('<h3>TikTok 앱에서 게시 마무리</h3>'
+                  '<p>초안 전달이 확인되면 TikTok 앱 받은편지함에서 초안을 열고 공개 범위를 선택하세요.</p>'
+                  f'<div><label>붙여넣을 게시 문구<textarea readonly rows="3">{escape(caption)}</textarea></label>'
+                  '<button type="button" data-copy-tiktok>게시 문구 복사</button></div>' + cover)
+    return f'<section><h2>플랫폼별 결과</h2><ul>{items}</ul>{recheck}{tiktok}</section><a href="/shorts-distribution">다른 영상 검토</a>'

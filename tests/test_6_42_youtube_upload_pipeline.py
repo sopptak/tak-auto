@@ -60,6 +60,16 @@ class NoNetworkMixin:
 
 
 class VideoStatusTests(NoNetworkMixin, unittest.TestCase):
+    def test_thumbnail_sets_the_reviewed_image_on_the_existing_id(self):
+        with mock.patch("content_engine.youtube_publisher.urlopen",
+                        return_value=contextlib.closing(io.BytesIO(b'{"items":[{"default":{}}]}'))) as request:
+            _client([]).set_thumbnail("vid1", b"image-bytes")
+        outgoing = request.call_args.args[0]
+        self.assertEqual(outgoing.get_method(), "POST")
+        self.assertIn("/thumbnails/set?videoId=vid1&uploadType=media", outgoing.full_url)
+        self.assertEqual(outgoing.get_header("Content-type"), "image/jpeg")
+        self.assertEqual(outgoing.data, b"image-bytes")
+
     def test_public_conversion_verifies_owner_and_preserves_status_fields(self):
         status = _status_response("succeeded")
         status["items"][0]["snippet"]["channelId"] = "owner"

@@ -502,6 +502,26 @@ class YouTubeClient:
             return replace(status, processing_status=WAITING_PROCESSING)
         return status
 
+    def set_thumbnail(self, video_id: str, image: bytes) -> None:
+        if not video_id or not 0 < len(image) <= 2 * 1024 * 1024:
+            raise ValueError("YouTube 썸네일과 영상 ID를 확인하세요.")
+        query = urlencode({"videoId": video_id, "uploadType": "media"})
+        request = Request(
+            f"https://www.googleapis.com/upload/youtube/v3/thumbnails/set?{query}",
+            data=image,
+            headers={"Authorization": f"Bearer {self._get_access_token()}", "Content-Type": "image/jpeg"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as reply:
+                result = json.loads(reply.read().decode("utf-8"))
+        except HTTPError as error:
+            raise YouTubeAPIError(_safe_http_error_message("YouTube Thumbnail", error)) from None
+        except (OSError, ValueError):
+            raise YouTubeAPIError("YouTube 썸네일 처리 결과를 확인할 수 없습니다.") from None
+        if not isinstance(result, dict) or not result.get("items"):
+            raise YouTubeAPIError("YouTube 썸네일 처리 결과를 확인할 수 없습니다.")
+
     def upload_short(
         self,
         video_path: Path | str,

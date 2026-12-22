@@ -55,6 +55,35 @@ class DistributionWebTests(TestCase):
         for entry in ("YouTube", "Threads", "Instagram", "TikTok", "비공개", "초안", 'name="confirm"'):
             self.assertIn(entry, html)
 
+    def test_thumbnail_is_previewed_and_bound_to_the_review(self):
+        from html import unescape
+        import re
+
+        cover_id = "c" * 64
+        handler = self.handler(asset="test-asset", title="제목", target=["youtube", "instagram"],
+                               cover_id=cover_id)
+        with patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler._handle_shorts_distribution(approve=False)
+        send.assert_not_called()
+        html = handler._shorts_distribution_response.call_args.args[0]
+        self.assertIn(f"/shorts-distribution/cover/test-asset/{cover_id}.jpg", html)
+        ticket = unescape(re.search(r'name="ticket" value="([^"]+)"', html)[1])
+        draft = open_review(ticket, web._LOCAL_CSRF_TOKEN.encode(), self.targets)
+        self.assertEqual(draft["cover_id"], cover_id)
+        self.assertEqual(draft["asset_id"], self.asset.asset_id)
+
+    def test_youtube_cover_failure_keeps_successful_video_receipt(self):
+        draft, _ = prepare_review(self.asset, ["youtube"], self.targets, "제목", "", b"x" * 32,
+                                  cover_id="c" * 64)
+        store = Mock()
+        store.claim_upload.return_value = None
+        with patch("content_engine.shorts_distribution.destinations",
+                   return_value={"youtube": lambda: ("video123", "needs_check")}):
+            row = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)["youtube"]
+        self.assertEqual(row["state"], "sent")
+        self.assertEqual(row["cover"], "needs_check")
+        store.complete_upload.assert_called_once_with(_upload_key(draft, "youtube"), "video123")
+
     def test_daily_review_requires_same_day_asset_and_only_public_destinations(self):
         daily = {"asset_id": self.asset.asset_id, "date": "2026-12-20", "title": "오늘의 1분뉴스 | 2026-12-20",
                  "article_count": 5, "caption": "12월 20일 주요 뉴스 5건"}

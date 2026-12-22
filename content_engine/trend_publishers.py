@@ -203,6 +203,7 @@ def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | N
             video_url=video_url,
             caption=caption,
             share_to_feed=share_to_feed,
+            **({"cover_url": str(payload["cover_url"])} if payload.get("cover_url") else {}),
         )
     except ValueError as error:
         raise PermanentPublishError(str(error)) from error

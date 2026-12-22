@@ -40,7 +40,7 @@ def review_targets(connections):
     return targets
 
 
-def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id=""):
+def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id="", cover_id=""):
     if mode in {"public", "daily_public"}:
         include_tiktok = mode == "public" and "tiktok" in selected
         selected = [*PUBLIC_PLATFORMS, *(("tiktok",) if include_tiktok else ())]
@@ -61,6 +61,8 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
     draft.pop("video")
     draft["accounts"] = approved
     draft["mode"] = mode
+    if cover_id:
+        draft["cover_id"] = cover_id
     if replacement_id:
         draft["tiktok_replacement_id"] = replacement_id
     now = datetime.now(timezone.utc)
@@ -229,6 +231,12 @@ def dispatch_review(draft, clip, store, *, data_dir):
     calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir,
                          tiktok_initialized=record_tiktok_request, public=public)
 
+    def unpack_result(result):
+        if isinstance(result, tuple):
+            video_id, cover = result
+            return {"id": video_id, "cover": cover}
+        return {"id": result}
+
     def send(platform, call):
         key = _upload_key(draft, platform)
         if platform == "tiktok" and draft.get("tiktok_replacement_id") and store.read_upload(key) is None:
@@ -243,14 +251,17 @@ def dispatch_review(draft, clip, store, *, data_dir):
             saved_id = previous.get("video_id")
             if public and platform == "youtube" and saved_id:
                 try:
-                    call(saved_id)
+                    result = call(saved_id)
                 except (ValueError, OSError, RuntimeError):
                     return {"state": "check_youtube_visibility", "id": saved_id}
-                return {"state": "already_public", "id": saved_id}
+                return {"state": "already_public", "id": saved_id,
+                        **(unpack_result(result) if isinstance(result, tuple) else {})}
             existing = {"state": "already_sent" if saved_id else "check_provider",
                         "id": saved_id or previous.get("request_id")}
             if previous.get("tiktok_error"):
                 existing["reason"] = previous["tiktok_error"]
+            if saved_id and draft.get("cover_id") and platform in {"instagram", "youtube"}:
+                existing["cover"] = "existing"
             return existing
         try:
             remote_id = call()
@@ -265,9 +276,10 @@ def dispatch_review(draft, clip, store, *, data_dir):
             return {"state": "check_provider",
                     "id": tiktok_request_id if platform == "tiktok" else None}
         else:
-            store.complete_upload(key, remote_id)
+            result = unpack_result(remote_id)
+            store.complete_upload(key, result["id"])
             return {"state": "inbox_draft" if platform == "tiktok" else "sent",
-                    "id": remote_id, "mode": MODES[platform]}
+                    **result, "mode": MODES[platform]}
         finally:
             if platform == "tiktok" and tiktok_request_id:
                 store.release_tiktok_transfer(key, tiktok_lease)

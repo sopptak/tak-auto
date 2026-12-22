@@ -51,6 +51,37 @@ class MediaAssetRouteTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=2)
 
+    def test_thumbnail_upload_requires_csrf_and_public_download_requires_signature(self):
+        from io import BytesIO
+        from PIL import Image
+
+        video = b"\x00\x00\x00\x0cftypisomvideo-for-test"
+        store = app._media_asset_store()
+        asset = store.save_stream(BytesIO(video), len(video), "clip.mp4")
+        png = BytesIO()
+        Image.new("RGB", (720, 1280), "teal").save(png, "PNG")
+        upload = self.base_url + "/shorts-distribution/cover-upload"
+        headers = {"Origin": self.base_url, "Authorization": self.auth,
+                   "Content-Type": "image/png", "X-Asset-ID": asset.asset_id}
+        with self.assertRaises(HTTPError) as denied:
+            urlopen(Request(upload, data=png.getvalue(), headers=headers), timeout=5)
+        self.assertEqual(denied.exception.code, 403)
+        denied.exception.close()
+        headers["X-TAK-CSRF"] = app._LOCAL_CSRF_TOKEN
+        with urlopen(Request(upload, data=png.getvalue(), headers=headers), timeout=5) as response:
+            cover = json.load(response)["cover_id"]
+        signed = urlparse(store.signed_url(asset.asset_id, cover_id=cover))
+        with self.assertRaises(HTTPError) as unsigned:
+            urlopen(self.base_url + signed.path, timeout=5)
+        self.assertEqual(unsigned.exception.code, 404)
+        unsigned.exception.close()
+        public_url = f"{self.base_url}{signed.path}?{signed.query}"
+        with urlopen(Request(public_url, method="HEAD"), timeout=5) as response:
+            self.assertEqual(response.headers["Content-Type"], "image/jpeg")
+            self.assertEqual(response.read(), b"")
+        with urlopen(public_url, timeout=5) as response:
+            self.assertEqual(response.read(), store.cover_bytes(asset.asset_id, cover))
+
     def test_youtube_review_is_authenticated_and_can_preview_local_video(self):
         url = self.base_url + "/youtube-shorts"
         with self.assertRaises(HTTPError) as unauthorized:

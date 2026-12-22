@@ -85,6 +85,16 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
     targets = manifest["targets"]
     caption = manifest["caption"]
     calls = {}
+    cover_id = manifest.get("cover_id", "")
+    cover_store = None
+    cover_bytes = None
+    if cover_id and ("youtube" in targets or "instagram" in targets):
+        cover_store = MediaAssetStore(
+            data_dir or Path(os.getenv("TAK_AUTO_DATA_DIR", str(ROOT / "data"))),
+            os.getenv("TAK_AUTO_MEDIA_SIGNING_KEY", ""), os.getenv("TAK_AUTO_PUBLIC_URL", ""),
+            allow_private_without_key=True,
+        )
+        cover_bytes = cover_store.cover_bytes(manifest["asset_id"], cover_id)
     if META_TARGETS & targets.keys():
         if not approved_web_review and os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").lower() != "true":
             raise ValueError("Threads·Instagram 게시 스위치가 꺼져 있습니다.")
@@ -101,7 +111,15 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             calls["threads"] = lambda: threads.publish_video(video_url=url, caption=caption).id
         if "instagram" in targets:
             linked("instagram_reels", "instagram_business_content_publish", targets["instagram"], data_dir=data_dir)
-            calls["instagram"] = lambda: _publish_instagram_reel({"video_url": url, "caption": caption}, data_dir=data_dir)
+            payload = {"video_url": url, "caption": caption}
+            if cover_store:
+                payload["cover_url"] = cover_store.signed_url(asset.asset_id, cover_id=cover_id, ttl_seconds=1800)
+
+            def send_instagram():
+                remote_id = _publish_instagram_reel(payload, data_dir=data_dir)
+                return (remote_id, "applied") if cover_id else remote_id
+
+            calls["instagram"] = send_instagram
     if "tiktok" in targets:
         row = linked("tiktok", "video.upload", targets["tiktok"], data_dir=data_dir)
         tiktok = TikTokClient(access_token=row["access_token"], open_id=targets["tiktok"])
@@ -116,11 +134,19 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             key = daily_news_upload_key(account.channel_id, manifest["title"]) or key
         def send_youtube(existing_video_id=None):
             if existing_video_id is not None:
-                return youtube.make_video_public(existing_video_id, account.channel_id)
-            return upload_one(
-                db, key, youtube, clip, manifest["title"], shorts_description_with_blog(caption),
-                shared_store=shared, privacy_status="public" if public else "private", channel_id=account.channel_id,
-            )["video_id"]
+                video_id = youtube.make_video_public(existing_video_id, account.channel_id)
+            else:
+                video_id = upload_one(
+                    db, key, youtube, clip, manifest["title"], shorts_description_with_blog(caption),
+                    shared_store=shared, privacy_status="public" if public else "private", channel_id=account.channel_id,
+                )["video_id"]
+            if cover_bytes is None:
+                return video_id
+            try:
+                youtube.set_thumbnail(video_id, cover_bytes)
+            except (ValueError, OSError, RuntimeError):
+                return video_id, "needs_check"
+            return video_id, "applied"
 
         calls["youtube"] = send_youtube
     return calls

@@ -157,7 +157,7 @@ class InstagramClient:
             raise InstagramAPIError("Instagram API 응답의 미디어 ID가 요청과 일치하지 않습니다.")
         return result
 
-    def publish_reel(self, *, video_url: str, caption: str, share_to_feed: bool = True,
+    def publish_reel(self, *, video_url: str, caption: str, share_to_feed: bool = True, cover_url: str = "",
                      poll_attempts: int = 6, poll_interval_seconds: float = 10.0) -> InstagramPublishResult:
         parsed = urlsplit(video_url.strip())
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
@@ -168,11 +168,17 @@ class InstagramClient:
             raise ValueError("영상 처리 확인 횟수는 1~12회여야 합니다.")
 
         # Step 1: ask Meta to fetch the publicly hosted video into a media container.
+        fields = {"media_type": "REELS", "video_url": video_url.strip(),
+                  "caption": caption, "share_to_feed": str(bool(share_to_feed)).lower()}
+        if cover_url:
+            cover = urlsplit(cover_url)
+            if cover.scheme != "https" or not cover.hostname or cover.username or cover.password:
+                raise ValueError("Instagram 썸네일은 공개 HTTPS URL이어야 합니다.")
+            fields["cover_url"] = cover_url
         container = self.transport(
             "POST", f"{self._base}/{self.instagram_user_id}/media",
             access_token=self.access_token,
-            fields={"media_type": "REELS", "video_url": video_url.strip(),
-                    "caption": caption, "share_to_feed": str(bool(share_to_feed)).lower()},
+            fields=fields,
             timeout_seconds=self.timeout_seconds,
         )
         container_id = str(container.get("id") or "").strip()

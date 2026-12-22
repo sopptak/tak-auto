@@ -168,12 +168,14 @@ class TrendPublisherTests(unittest.TestCase):
         result = client.publish_reel(
             video_url="https://cdn.example.test/approved.mp4",
             caption="승인된 릴스 문안", share_to_feed=False,
+            cover_url="https://cdn.example.test/cover.jpg?expires=1700000000",
         )
         self.assertEqual(result.media_id, "instagram-media-1")
         self.assertEqual([call[0] for call in calls], ["POST", "GET", "GET", "POST"])
         self.assertEqual(calls[0][2]["media_type"], "REELS")
         self.assertEqual(calls[0][2]["video_url"], "https://cdn.example.test/approved.mp4")
         self.assertEqual(calls[0][2]["share_to_feed"], "false")
+        self.assertEqual(calls[0][2]["cover_url"], "https://cdn.example.test/cover.jpg?expires=1700000000")
         self.assertEqual(calls[-1][2]["creation_id"], "container-1")
 
     def test_instagram_client_never_publishes_before_container_is_finished(self):

@@ -32,7 +32,7 @@ from blog_importer.models import utc_now
 from content_engine.generator import generate_content_bundle
 from tak_scout.collector import collect_all, dedupe_candidates, load_sources
 from tak_scout.trend_scoring import rank_trend_candidates
-from content_engine.media_assets import MediaAssetError, MediaAssetStore, is_public_https_origin
+from content_engine.media_assets import MAX_COVER_BYTES, MediaAssetError, MediaAssetStore, is_public_https_origin
 from content_engine.news_digest_shorts import NewsDigestPlanError, build_news_digest_storyboard
 from content_engine.operator_policies import PAGES as POLICY_PAGES, POLICY_LINKS, policy_page
 from content_engine.publishing_connections import (
@@ -3179,7 +3179,7 @@ def create_handler():
                 )
                 if local_video:
                     security_policy += "; media-src 'self' blob:"
-            encoded = body.encode("utf-8")
+            encoded = body if isinstance(body, bytes) else body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(encoded)))
@@ -3197,7 +3197,8 @@ def create_handler():
             elif cookie:
                 self.send_header("Set-Cookie", cookie)
             self.end_headers()
-            self.wfile.write(encoded)
+            if getattr(self, "command", "") != "HEAD":
+                self.wfile.write(encoded)
 
         def _require_auth(self):
             username = os.getenv("TAK_WEB_USERNAME", "").strip()
@@ -3402,6 +3403,13 @@ def create_handler():
             except QueueStoreError as error:
                 self._respond(str(error), 503, "text/plain; charset=utf-8")
 
+        def do_HEAD(self):
+            path = urlparse(self.path).path
+            if path.startswith("/media/covers/"):
+                self._serve_shorts_cover(path.removeprefix("/media/covers/"), signed=True)
+            else:
+                self._respond("지원하지 않는 요청입니다.", 405)
+
         def _dispatch_get(self):
             if self.path == "/health":
                 local_bind = self.server.server_address[0] in {"127.0.0.1", "::1", "localhost"}
@@ -3415,6 +3423,9 @@ def create_handler():
             if request_path.startswith(media_prefix):
                 self._serve_media_asset(request_path[len(media_prefix):])
                 return
+            if request_path.startswith("/media/covers/"):
+                self._serve_shorts_cover(request_path.removeprefix("/media/covers/"), signed=True)
+                return
             callback_prefix = "/connections/oauth/callback/"
             if request_path.startswith(callback_prefix):
                 self._finish_oauth(request_path[len(callback_prefix):])
@@ -3426,6 +3437,9 @@ def create_handler():
                 return
             if request_path == "/shorts-distribution":
                 self._shorts_distribution_selection()
+                return
+            if request_path.startswith("/shorts-distribution/cover/"):
+                self._serve_shorts_cover(request_path.removeprefix("/shorts-distribution/cover/"), signed=False)
                 return
             if request_path.startswith("/shorts-distribution/media/"):
                 try:
@@ -3537,6 +3551,9 @@ def create_handler():
             request_path = urlparse(self.path).path
             if request_path in {"/shorts-distribution/review", "/shorts-distribution/approve"}:
                 self._handle_shorts_distribution(request_path.endswith("/approve"))
+                return
+            if request_path == "/shorts-distribution/cover-upload":
+                self._upload_shorts_cover()
                 return
             if request_path == "/internal/daily-news/upload":
                 self.close_connection = True
@@ -3650,6 +3667,50 @@ def create_handler():
                              daily_news=_today_news_review())
             self._shorts_distribution_response(body, status=status)
 
+        def _serve_shorts_cover(self, path, *, signed):
+            try:
+                asset_id, cover_file = path.split("/")
+                if not cover_file.endswith(".jpg"):
+                    raise ValueError
+                cover_id = cover_file.removesuffix(".jpg")
+                if not re.fullmatch(r"[0-9a-f]{64}", cover_id):
+                    raise ValueError
+                store = _media_asset_store()
+                if signed:
+                    params = parse_qs(urlparse(self.path).query)
+                    data = store.resolve_signed(asset_id, params.get("expires", [""])[0],
+                                                params.get("signature", [""])[0], cover_id=cover_id)
+                else:
+                    data = store.cover_bytes(asset_id, cover_id)
+            except (ValueError, OSError):
+                self._respond("썸네일을 찾을 수 없습니다.", 404)
+                return
+            self._respond(data, content_type="image/jpeg")
+
+        def _upload_shorts_cover(self):
+            self.close_connection = True
+            if not self._validate_post_security():
+                return
+            content_type = "application/json; charset=utf-8"
+            if not hmac.compare_digest(self.headers.get("X-TAK-CSRF", "").encode(), _LOCAL_CSRF_TOKEN.encode()):
+                self._respond('{"error":"검토 화면을 다시 열어 주세요."}', 403, content_type)
+                return
+            try:
+                length = _request_body_content_length(self.headers)
+                if not 0 < length <= MAX_COVER_BYTES:
+                    raise MediaAssetError("썸네일은 2MB 이하 JPG 또는 PNG를 선택하세요.")
+                data = self.rfile.read(length)
+                if len(data) != length:
+                    raise MediaAssetError("썸네일 업로드가 완료되지 않았습니다.")
+                cover_id = _media_asset_store().save_cover(self.headers.get("X-Asset-ID", ""), data)
+            except (ValueError, SyntaxError) as error:
+                message = str(error) if isinstance(error, MediaAssetError) else "썸네일 이미지를 확인하세요."
+                self._respond(json.dumps({"error": message}), 400, content_type)
+            except OSError:
+                self._respond('{"error":"썸네일을 저장하지 못했습니다."}', 507, content_type)
+            else:
+                self._respond(json.dumps({"cover_id": cover_id}), 200, content_type)
+
         def _handle_shorts_distribution(self, approve):
             from shutil import copyfile
             from content_engine.shorts_distribution import (
@@ -3692,6 +3753,12 @@ def create_handler():
             def field(name):
                 return form.get(name, [""])[0]
 
+            def verified_cover(asset):
+                cover_id = field("cover_id")
+                if cover_id:
+                    _media_asset_store().cover_bytes(asset.asset_id, cover_id)
+                return cover_id
+
             try:
                 if not approve:
                     mode = field("mode") or "selected"
@@ -3702,7 +3769,7 @@ def create_handler():
                         asset = _media_asset_store().get_asset(daily["asset_id"])
                         draft, ticket = prepare_review(
                             asset, [], configs, daily["title"], daily["caption"],
-                            _LOCAL_CSRF_TOKEN.encode(), mode="daily_public",
+                            _LOCAL_CSRF_TOKEN.encode(), mode="daily_public", cover_id=verified_cover(asset),
                         )
                         self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                         return
@@ -3735,7 +3802,7 @@ def create_handler():
                         return
                     draft, ticket = prepare_review(
                         asset, form.get("target", []), configs, field("title").strip(),
-                        field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=mode,
+                        field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=mode, cover_id=verified_cover(asset),
                     )
                     self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                     return
@@ -3743,13 +3810,15 @@ def create_handler():
                     raise ValueError("계정과 공개 범위를 확인하고 승인 체크박스를 선택하세요.")
                 draft = open_review(field("ticket"), _LOCAL_CSRF_TOKEN.encode(), configs)
                 asset = _media_asset_store().get_asset(draft["asset_id"])
+                if draft.get("cover_id"):
+                    _media_asset_store().cover_bytes(asset.asset_id, draft["cover_id"])
                 with tempfile.TemporaryDirectory(prefix="tak-shorts-approved-") as directory:
                     clip = Path(directory) / "approved.mp4"
                     copyfile(asset.path, clip)
                     if digest(clip) != draft["sha256"]:
                         raise ValueError("검토 이후 영상이 변경됐습니다. 다시 검토하세요.")
                     results = dispatch_review(draft, clip, _youtube_channel_vault().store, data_dir=DATA_DIR)
-                self._shorts_distribution_response(receipt(results, asset_id=asset.asset_id, csrf=_LOCAL_CSRF_TOKEN))
+                self._shorts_distribution_response(receipt(results, asset_id=asset.asset_id, csrf=_LOCAL_CSRF_TOKEN, draft=draft))
             except (MediaAssetError, ValueError) as error:
                 self._shorts_distribution_selection(str(error), 400)
             except (DocumentStoreError, SocialOAuthError, RuntimeError, OSError):

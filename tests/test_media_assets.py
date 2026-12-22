@@ -7,6 +7,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 
 from content_engine.media_assets import MIN_REMAINING_MEDIA_BYTES, MediaAssetError, MediaAssetStore, is_public_https_origin
@@ -39,6 +40,24 @@ class MediaAssetStoreTests(unittest.TestCase):
         public = self.store.list_assets()[0].to_public_dict()
         self.assertEqual(public["asset_id"], asset.asset_id)
         self.assertNotIn("path", public)
+
+    def test_cover_is_bound_to_video_and_uses_a_separate_expiring_signature(self):
+        from PIL import Image
+
+        payload = mp4_bytes()
+        asset = self.store.save_stream(io.BytesIO(payload), len(payload), "approved.mp4")
+        png = io.BytesIO()
+        Image.new("RGB", (720, 1280), "navy").save(png, format="PNG")
+        cover = self.store.save_cover(asset.asset_id, png.getvalue())
+        params = parse_qs(urlsplit(self.store.signed_url(asset.asset_id, cover_id=cover, now=1000)).query)
+        expires, signature = params["expires"][0], params["signature"][0]
+        image = self.store.resolve_signed(asset.asset_id, expires, signature, cover_id=cover, now=1001)
+        self.assertTrue(image.startswith(b"\xff\xd8"))
+        for request in ({"now": 1001}, {"now": int(expires), "cover_id": cover}):
+            with self.assertRaises(MediaAssetError):
+                self.store.resolve_signed(asset.asset_id, expires, signature, **request)
+        with self.assertRaises(MediaAssetError):
+            self.store.save_cover(asset.asset_id, b"not an image")
 
     def test_rejects_non_mp4_and_removes_partial_file(self):
         payload = b"this is not a video file"

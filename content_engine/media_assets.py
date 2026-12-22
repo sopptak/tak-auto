@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import hmac
+from io import BytesIO
 import ipaddress
 import json
 import os
@@ -25,6 +26,7 @@ ASSET_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 DEFAULT_MAX_BYTES = 100 * 1024 * 1024
 MIN_REMAINING_MEDIA_BYTES = 64 * 1024 * 1024
 MAX_SIGNED_URL_TTL_SECONDS = 30 * 24 * 60 * 60
+MAX_COVER_BYTES = 2 * 1024 * 1024
 _INDEX_LOCK = threading.Lock()
 _UPLOAD_LOCK = threading.Lock()
 
@@ -281,9 +283,55 @@ class MediaAssetStore:
         message = f"{asset_id}:{expires_at}".encode("ascii")
         return hmac.new(self.signing_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
-    def signed_url(self, asset_id: str, *, ttl_seconds: int = 48 * 60 * 60,
-                   now: int | None = None) -> str:
+    def save_cover(self, asset_id: str, data: bytes) -> str:
+        from PIL import Image, ImageOps, UnidentifiedImageError
+
         self.get_asset(asset_id)
+        if not 0 < len(data) <= MAX_COVER_BYTES:
+            raise MediaAssetError("썸네일은 2MB 이하 JPG 또는 PNG를 선택하세요.")
+        try:
+            with Image.open(BytesIO(data), formats=["JPEG", "PNG"]) as source:
+                if min(source.size) < 640 or source.width * source.height > 16_000_000:
+                    raise MediaAssetError("썸네일은 가로와 세로가 각각 640픽셀 이상이어야 합니다.")
+                image = ImageOps.exif_transpose(source).convert("RGB")
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError):
+            raise MediaAssetError("썸네일 이미지를 열 수 없습니다. JPG 또는 PNG를 확인하세요.") from None
+        image.thumbnail((2160, 3840))
+        out = BytesIO()
+        image.save(out, format="JPEG", quality=88, optimize=True)
+        encoded = out.getvalue()
+        if len(encoded) > MAX_COVER_BYTES:
+            raise MediaAssetError("썸네일을 2MB 이하로 줄여 다시 등록하세요.")
+        cover_id = hashlib.sha256(encoded).hexdigest()
+        directory = self.asset_dir
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{asset_id}-{cover_id}.jpg"
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as handle:
+            temporary = Path(handle.name)
+        try:
+            temporary.write_bytes(encoded)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return cover_id
+
+    def cover_bytes(self, asset_id: str, cover_id: str) -> bytes:
+        if not ASSET_ID_PATTERN.fullmatch(asset_id) or not re.fullmatch(r"[0-9a-f]{64}", cover_id):
+            raise MediaAssetError("썸네일 등록 정보를 확인할 수 없습니다.")
+        try:
+            with (self.asset_dir / f"{asset_id}-{cover_id}.jpg").open("rb") as handle:
+                data = handle.read(MAX_COVER_BYTES + 1)
+        except OSError:
+            raise MediaAssetError("등록한 썸네일을 다시 선택하세요.") from None
+        if len(data) > MAX_COVER_BYTES or hashlib.sha256(data).hexdigest() != cover_id:
+            raise MediaAssetError("썸네일이 변경됐습니다. 다시 등록하세요.")
+        return data
+
+    def signed_url(self, asset_id: str, *, ttl_seconds: int = 48 * 60 * 60,
+                   now: int | None = None, cover_id: str = "") -> str:
+        self.get_asset(asset_id)
+        if cover_id:
+            self.cover_bytes(asset_id, cover_id)
         if not self.public_url:
             raise MediaAssetError("TAK_AUTO_PUBLIC_URL이 설정되지 않았습니다.")
         if not is_public_https_origin(self.public_url):
@@ -292,12 +340,13 @@ class MediaAssetStore:
             raise MediaAssetError("미디어 URL 유효기간은 1분~30일 범위여야 합니다.")
         issued = int(datetime.now(timezone.utc).timestamp()) if now is None else int(now)
         expires_at = issued + ttl_seconds
-        signature = self._signature(asset_id, expires_at)
+        signature = self._signature(f"{asset_id}:{cover_id}" if cover_id else asset_id, expires_at)
         query = urlencode({"expires": expires_at, "signature": signature})
-        return f"{self.public_url.rstrip('/')}/media/assets/{asset_id}?{query}"
+        path = f"covers/{asset_id}/{cover_id}.jpg" if cover_id else f"assets/{asset_id}"
+        return f"{self.public_url.rstrip('/')}/media/{path}?{query}"
 
     def resolve_signed(self, asset_id: str, expires: str, signature: str,
-                       *, now: int | None = None) -> MediaAsset:
+                       *, now: int | None = None, cover_id: str = "") -> MediaAsset | bytes:
         if not ASSET_ID_PATTERN.fullmatch(str(asset_id or "")):
             raise MediaAssetError("미디어 자산 ID 형식이 올바르지 않습니다.")
         try:
@@ -309,7 +358,9 @@ class MediaAssetStore:
             raise MediaAssetError("미디어 URL이 만료되었거나 유효기간이 올바르지 않습니다.")
         if not isinstance(signature, str) or re.fullmatch(r"[0-9a-f]{64}", signature) is None:
             raise MediaAssetError("미디어 URL 서명을 확인할 수 없습니다.")
-        expected = self._signature(asset_id, expires_at)
+        if cover_id and not re.fullmatch(r"[0-9a-f]{64}", cover_id):
+            raise MediaAssetError("썸네일 등록 정보를 확인할 수 없습니다.")
+        expected = self._signature(f"{asset_id}:{cover_id}" if cover_id else asset_id, expires_at)
         if not hmac.compare_digest(expected, signature):
             raise MediaAssetError("미디어 URL 서명을 확인할 수 없습니다.")
-        return self.get_asset(asset_id)
+        return self.cover_bytes(asset_id, cover_id) if cover_id else self.get_asset(asset_id)
