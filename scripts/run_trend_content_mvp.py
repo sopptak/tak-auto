@@ -59,7 +59,7 @@ from content_engine.youtube_shorts_workflow import (
 from scripts.run_publishing_queue import start_scheduler
 from tak_brain.models import KnowledgeRecord
 from tak_scout.perplexity_research import PerplexityResearchProvider
-from tak_scout.perplexity_material_search import MaterialSearchError, article_url_key, candidate_key, find_material, is_article_link
+from tak_scout.perplexity_material_search import MaterialSearchError, find_material, is_article_link, same_article
 from tak_scout.trend_discovery import TrendDiscovery, TrendItem, discover_trends
 
 KST = ZoneInfo("Asia/Seoul")
@@ -654,9 +654,7 @@ def _scout_comparison(trial: dict) -> str:
     if trial.get("reserved"):
         return '<p class="meta">Perplexity 비교 요청을 접수했습니다. 결과가 확인되기 전에는 중복 검색하지 않습니다.</p>'
     rows, baseline = trial["rows"], trial["baseline"]
-    free_urls = {article_url_key(url) for row in baseline for url in row["source_urls"]}
-    free_titles = {candidate_key(row) for row in baseline}
-    new_count = sum(article_url_key(row["source_urls"][0]) not in free_urls and candidate_key(row) not in free_titles for row in rows)
+    new_count = sum(not any(same_article(row, free) for free in baseline) for row in rows)
     notice = f'<p class="meta">{escape(trial["error"])}</p>' if trial.get("error") else ''
 
     def list_rows(items):
@@ -668,10 +666,19 @@ def _scout_comparison(trial: dict) -> str:
 
     return (
         '<details id="perplexity-comparison"><summary>무료 후보와 비교</summary>'
-        f'<p>Perplexity 검색 {trial["successes"]}/{trial["attempts"]}회 응답 · 무료 후보 {len(baseline)}개 · '
-        f'Perplexity 후보 {len(rows)}개 · 주소와 제목이 겹치지 않는 후보 {new_count}개</p>{notice}'
+        f'<p>무료 후보 {len(baseline)}개 · Perplexity 후보 {len(rows)}개 · '
+        f'무료 목록과 주소·제목이 겹치지 않는 후보 {new_count}개</p>{notice}'
         f'<h3>Perplexity 후보</h3><ol>{list_rows(rows)}</ol><h3>비교한 무료 후보</h3><ol>{list_rows(baseline)}</ol></details>'
     )
+
+
+def _free_article_baseline(report: dict) -> list[dict]:
+    return [
+        {"keyword": row["keyword"], "source_urls": urls, "published_at": row.get("published_at", "")}
+        for row in report.get("trends", [])
+        if row.get("origin") == "tak-scout" and isinstance(row.get("keyword"), str)
+        and (urls := _safe_http_urls(row.get("source_urls", [])))
+    ]
 
 
 def _scout_category_label(value: object) -> str:
@@ -2326,6 +2333,8 @@ def _page(
                 row for row in search_trial["rows"] if is_article_link(row["source_urls"][0])
             ]}
         paid_candidates = latest_search.get("rows") or search_trial.get("rows", [])
+        if latest_search.get("rows"):
+            search_trial = {"rows": paid_candidates, "baseline": _free_article_baseline(report)}
         trends = [*trends, *paid_candidates]
     daily_rows = _daily_news_summary_rows(report)
     reviewed_entries = _brief_reviewed_entries(report)
@@ -2428,6 +2437,7 @@ def _page(
             for i, url in enumerate(_safe_http_urls(item.get("source_urls", [])), 1)
         )
         is_perplexity = item.get("origin") == "perplexity-search"
+        source_metadata = " · ".join(str(item.get(field) or "")[:80] for field in ("source_name", "published_at")).strip(" ·")
         prompt = _free_perplexity_prompt(item, include_shorts=False) if is_perplexity or item.get("origin") == "tak-scout" else ""
         if prompt:
             title = escape(str(item.get("keyword") or "제목 없는 후보"))
@@ -2453,6 +2463,7 @@ def _page(
 <article class="trend" data-candidate-index="{index}">
   <div class="meta">{escape(str(item.get('category', '기타')))}</div>
   <h3>{escape(str(item.get('keyword', '')))}</h3>
+  {f'<p class="meta">{escape(source_metadata)}</p>' if is_perplexity and source_metadata else ''}
   <p>{escape(str(item.get('summary', '')))}</p>
   <div class="stage-two">
     <p><b>왜 지금?</b> {escape(str(item.get('why_now', '')))}</p>
@@ -3949,16 +3960,14 @@ def create_handler():
                 latest = report.get("perplexity_material_latest") or {}
                 batch = latest.get("next_batch", 0)
                 try:
-                    found = find_material(key, datetime.now(KST).date(), _safe_http_url, batch=batch)
+                    rows = find_material(key, datetime.now(KST).date(), _safe_http_url, batch=batch,
+                                         baseline=_free_article_baseline(report))
                 except MaterialSearchError as error:
                     notice = str(error)
                 else:
-                    free_urls = {article_url_key(url) for row in report.get("trends", [])
-                                 for url in _safe_http_urls(row.get("source_urls", []))}
-                    rows = [row for row in found if article_url_key(row["source_urls"][0]) not in free_urls]
                     if rows:
                         latest["rows"] = rows
-                        notice = f"Perplexity 소재 {len(rows)}개를 찾았습니다. 소재 목록에서 골라보세요."
+                        notice = f"Perplexity 소재 {len(rows)}개를 찾았습니다. 최근 발행일과 기사 근거를 기준으로 정렬했습니다."
                     else:
                         notice = "이번 검색에서 새 소재를 찾지 못했습니다. 이전 후보를 그대로 보여드립니다."
                     latest["next_batch"] = (batch + 1) % 2

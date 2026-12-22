@@ -511,6 +511,8 @@ class FreeModeTests(unittest.TestCase):
                             self.assertIn("Perplexity로 소재 더 찾기", paid_page)
                             self.assertIn("Perplexity · 유료 검색 결과 제목", paid_page)
                             self.assertIn("무료 · 오늘 수집한 주제", paid_page)
+                            self.assertIn("publisher.example · " + datetime.now(app.KST).date().isoformat(), paid_page)
+                            self.assertIn("무료 목록과 주소·제목이 겹치지 않는 후보 1개", paid_page)
                             self.assertNotIn("로그인 경유 결과", paid_page)
                             with urlopen(origin, timeout=5):
                                 self.assertEqual(search.call_count, 1)
