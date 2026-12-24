@@ -8,7 +8,10 @@ from uuid import uuid4
 
 import jwt
 
-from scripts.review_and_send_short import MAX_THREADS_CAPTION, MODES, destinations, digest, linked, print_review
+from scripts.review_and_send_short import (
+    MAX_THREADS_CAPTION, MODES, apply_youtube_cover, destinations, digest, linked, print_review,
+)
+from scripts.run_daily_news_shorts import upload_client
 
 from .social_oauth import SocialOAuthClient, SocialOAuthError, TOKEN_FILE_NAME, _fernet
 from .social_oauth_storage import open_social_token_vault
@@ -97,6 +100,24 @@ def _upload_key(draft, platform):
     if platform == "tiktok" and draft.get("tiktok_replacement_id"):
         identity += f":replacement:{draft['tiktok_replacement_id']}"
     return f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
+
+
+def retry_youtube_cover(draft, media_store, upload_store):
+    """Apply an approved cover to its recorded upload without publishing any video."""
+    channel_id = draft["targets"].get("youtube")
+    cover_id = draft.get("cover_id")
+    if not channel_id or not cover_id:
+        raise ValueError("검토한 YouTube 썸네일이 없습니다.")
+    previous = upload_store.read_upload(_upload_key(draft, "youtube")) or {}
+    video_id = previous.get("video_id")
+    if not video_id:
+        raise ValueError("기존 YouTube 영상의 게시 기록을 찾지 못했습니다. YouTube Studio에서 확인하세요.")
+    cover = media_store.cover_bytes(draft["asset_id"], cover_id)
+    client, _ = upload_client()
+    if client.get_channel_profile().channel_id != channel_id:
+        raise ValueError("YouTube 연결 채널이 검토한 채널과 다릅니다.")
+    return {"youtube": {"state": "already_sent", "id": video_id,
+                        "cover": apply_youtube_cover(client, video_id, cover)}}
 
 
 def _tiktok_replacement_allowed(previous, result):

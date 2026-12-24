@@ -3697,7 +3697,7 @@ def create_handler():
 
         def _handle_shorts_distribution(self, approve):
             from shutil import copyfile
-            from content_engine.shorts_distribution import dispatch_review, open_review, prepare_review
+            from content_engine.shorts_distribution import dispatch_review, open_review, prepare_review, retry_youtube_cover
             from content_engine.shorts_distribution_page import confirmation, receipt
             from scripts.review_and_send_short import digest
 
@@ -3764,11 +3764,16 @@ def create_handler():
                     )
                     self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                     return
-                if form.get("confirm") != ["yes"]:
+                cover_retry = field("mode") == "retry_youtube_cover"
+                if not cover_retry and form.get("confirm") != ["yes"]:
                     raise ValueError("계정과 공개 범위를 확인하고 승인 체크박스를 선택하세요.")
                 draft = open_review(field("ticket"), _LOCAL_CSRF_TOKEN.encode(), configs)
                 if "tiktok" in draft["targets"]:
                     raise ValueError("현재 쇼츠 게시 화면에서 지원하는 채널을 선택하세요.")
+                if cover_retry:
+                    results = retry_youtube_cover(draft, _media_asset_store(), _youtube_channel_vault().store)
+                    self._shorts_distribution_response(receipt(results, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
+                    return
                 asset = _media_asset_store().get_asset(draft["asset_id"])
                 if draft.get("cover_id"):
                     _media_asset_store().cover_bytes(asset.asset_id, draft["cover_id"])
@@ -3778,7 +3783,7 @@ def create_handler():
                     if digest(clip) != draft["sha256"]:
                         raise ValueError("검토 이후 영상이 변경됐습니다. 다시 검토하세요.")
                     results = dispatch_review(draft, clip, _youtube_channel_vault().store, data_dir=DATA_DIR)
-                self._shorts_distribution_response(receipt(results))
+                self._shorts_distribution_response(receipt(results, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
             except (MediaAssetError, ValueError) as error:
                 self._shorts_distribution_selection(str(error), 400)
             except (DocumentStoreError, SocialOAuthError, RuntimeError, OSError):

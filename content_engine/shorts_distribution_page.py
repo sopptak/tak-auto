@@ -50,6 +50,9 @@ document.addEventListener("submit", async (event) => {{
   const uploadStatus = form.querySelector("[data-video-status]");
   if (notice) notice.textContent = "";
   button.disabled = true;
+  const progress = form.querySelector("[data-approval-status]");
+  if (progress) progress.textContent = data.get("mode") === "retry_youtube_cover"
+    ? "YouTube 영상 처리 상태를 확인하는 중입니다…" : "게시와 썸네일 결과를 확인하는 중입니다…";
   try {{
     if (data.get("mode") === "public_selected" && !data.has("target")) {{
       throw new Error("게시할 채널을 하나 이상 선택하세요.");
@@ -101,6 +104,7 @@ document.addEventListener("submit", async (event) => {{
       form.append(errorNotice);
     }}
     errorNotice.textContent = error.message;
+    if (progress) progress.textContent = "";
   }} finally {{
     button.disabled = false;
   }}
@@ -209,7 +213,7 @@ def confirmation(draft, ticket, csrf):
 <label><input type="checkbox" name="confirm" value="yes" required>
 영상과 대상 계정, 공개 범위를 확인했으며 표시된 작업을 승인합니다.</label>
 <button type="submit">{label}</button> <a href="/shorts-distribution">다시 선택</a>
-</form>'''
+<p data-approval-status role="status"></p></form>'''
 
 
 def _result_text(row):
@@ -219,7 +223,9 @@ def _result_text(row):
     if row.get("reason"):
         parts.append(f'오류 코드 {escape(str(row["reason"]))}')
     if row.get("cover") == "applied":
-        parts.append("썸네일 적용")
+        parts.append("썸네일 전송 완료")
+    if row.get("cover") == "processing":
+        parts.append("YouTube 영상 처리 중 · 썸네일 대기")
     if row.get("cover") == "needs_check":
         parts.append("썸네일 적용 확인 필요")
     if row.get("cover") == "existing":
@@ -227,6 +233,18 @@ def _result_text(row):
     return " · ".join(parts)
 
 
-def receipt(results):
+def receipt(results, *, ticket="", csrf=""):
     items = "".join(f'<li>{LABELS[key]} · {_result_text(row)}</li>' for key, row in results.items())
-    return f'<section><h2 tabindex="-1">게시 결과</h2><ul>{items}</ul></section><a href="/shorts-distribution">다른 영상 검토</a>'
+    youtube = results.get("youtube") or {}
+    video_id = youtube.get("id")
+    studio = (f'<p><a href="https://studio.youtube.com/video/{quote(str(video_id), safe="")}/edit" '
+              'target="_blank" rel="noopener noreferrer">YouTube Studio에서 확인</a></p>' if video_id else "")
+    retry = ""
+    if ticket and video_id and youtube.get("cover") in {"processing", "needs_check"}:
+        retry = f'''<form action="/shorts-distribution/approve" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
+<button type="submit" name="mode" value="retry_youtube_cover">YouTube 썸네일만 다시 적용</button>
+<p data-approval-status role="status"></p></form>'''
+    return (f'<section><h2 tabindex="-1">게시 결과</h2><ul>{items}</ul>{studio}{retry}</section>'
+            '<a href="/shorts-distribution">다른 영상 검토</a>')

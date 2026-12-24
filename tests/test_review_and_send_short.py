@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 from content_engine.media_assets import MediaAssetStore
 from content_engine.threads_publisher import ThreadsClient
 from content_engine.tiktok_publisher import TikTokClient, _upload_chunk
-from scripts.review_and_send_short import destinations, print_review, send_approved
+from content_engine.youtube_publisher import WAITING_PROCESSING, YouTubeAPIError, YouTubeVideoStatus
+from scripts.review_and_send_short import apply_youtube_cover, destinations, print_review, send_approved
 
 
 class ReviewedShortDistributionTests(TestCase):
@@ -50,6 +51,22 @@ class ReviewedShortDistributionTests(TestCase):
                 calls["instagram"]()
                 self.assertEqual(threads.return_value.publish_video.call_args.kwargs["caption"], short_caption)
                 self.assertEqual(instagram.call_args.args[0]["caption"], caption)
+
+    def test_youtube_cover_waits_for_processing_success_and_never_runs_when_pending(self):
+        client = Mock()
+        for processing, expected in ((WAITING_PROCESSING, "processing"), ("failed", "needs_check"),
+                                     ("succeeded", "applied")):
+            client.reset_mock()
+            client.wait_for_processing.return_value = YouTubeVideoStatus("clip-id", True, processing_status=processing)
+            self.assertEqual(apply_youtube_cover(client, "clip-id", b"cover"), expected)
+            client.wait_for_processing.assert_called_once_with("clip-id", attempts=6, interval_seconds=5)
+            if expected == "applied":
+                client.set_thumbnail.assert_called_once_with("clip-id", b"cover")
+                self.assertEqual([call[0] for call in client.method_calls], ["wait_for_processing", "set_thumbnail"])
+            else:
+                client.set_thumbnail.assert_not_called()
+        client.set_thumbnail.side_effect = YouTubeAPIError("rejected")
+        self.assertEqual(apply_youtube_cover(client, "clip-id", b"cover"), "needs_check")
 
     def test_threads_waits_for_processing_before_publish(self):
         transport = Mock(side_effect=[{"id": "123"}, {"status": "IN_PROGRESS"},

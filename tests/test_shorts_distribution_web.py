@@ -84,6 +84,37 @@ class DistributionWebTests(TestCase):
         self.assertEqual(row["cover"], "needs_check")
         store.complete_upload.assert_called_once_with(_upload_key(draft, "youtube"), "video123")
 
+    def test_pending_youtube_thumbnail_retry_uses_existing_upload_and_never_dispatches(self):
+        from content_engine.youtube_publisher import YouTubeVideoStatus
+
+        cover_id = "c" * 64
+        _, ticket = prepare_review(self.asset, ["youtube", "instagram"], self.targets, "제목", "",
+                                   web._LOCAL_CSRF_TOKEN.encode(), cover_id=cover_id, mode="public_selected")
+        request = self.handler(ticket=ticket, mode="retry_youtube_cover")
+        media = web._media_asset_store()
+        media.cover_bytes.return_value = b"reviewed thumbnail"
+        with patch.object(web, "_youtube_channel_vault") as vault, \
+                patch("content_engine.shorts_distribution.upload_client") as factory, \
+                patch("content_engine.shorts_distribution.dispatch_review") as send:
+            provider = Mock()
+            factory.return_value = (provider, None)
+            provider.get_channel_profile.return_value.channel_id = "yt"
+            provider.wait_for_processing.return_value = YouTubeVideoStatus("video-id", True, processing_status="succeeded")
+            vault.return_value.store.read_upload.return_value = None
+            request._handle_shorts_distribution(approve=True)
+            factory.assert_not_called()
+            self.assertEqual(request._shorts_distribution_selection.call_args.args[1], 400)
+            vault.return_value.store.read_upload.return_value = {"video_id": "video-id"}
+            request._handle_shorts_distribution(approve=True)
+            send.assert_not_called()
+            provider.upload_short.assert_not_called()
+            provider.make_video_public.assert_not_called()
+            provider.set_thumbnail.assert_called_once_with("video-id", b"reviewed thumbnail")
+        html = request._shorts_distribution_response.call_args.args[0]
+        self.assertIn("썸네일 전송 완료", html)
+        self.assertIn("studio.youtube.com/video/video-id/edit", html)
+        media.cover_bytes.assert_called_once_with(self.asset.asset_id, cover_id)
+
     def test_daily_review_requires_same_day_asset_and_only_public_destinations(self):
         daily = {"asset_id": self.asset.asset_id, "date": "2026-12-20", "title": "오늘의 1분뉴스 | 2026-12-20",
                  "article_count": 5, "caption": "12월 20일 주요 뉴스 5건"}

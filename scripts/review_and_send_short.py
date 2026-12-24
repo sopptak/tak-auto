@@ -23,6 +23,7 @@ from content_engine.social_oauth import TOKEN_FILE_NAME
 from content_engine.social_oauth_storage import open_social_token_vault
 from content_engine.tiktok_publisher import TikTokClient
 from content_engine.trend_publishers import _publish_instagram_reel, _threads_client
+from content_engine.youtube_publisher import WAITING_PROCESSING
 from content_engine.youtube_shorts_workflow import daily_news_upload_key, shorts_description_with_blog
 from scripts.run_daily_news_shorts import upload_client, upload_one
 
@@ -90,6 +91,22 @@ def linked(platform, scope, expected_account, *, data_dir=None):
     return row
 
 
+def apply_youtube_cover(client, video_id, cover_bytes):
+    """Shorts accepts a custom thumbnail only after processing succeeds."""
+    try:
+        status = client.wait_for_processing(video_id, attempts=6, interval_seconds=5)
+        if not status.found or status.upload_status in {"failed", "rejected", "deleted"}:
+            return "needs_check"
+        if status.processing_status == WAITING_PROCESSING:
+            return "processing"
+        if status.processing_status != "succeeded":
+            return "needs_check"
+        client.set_thumbnail(video_id, cover_bytes)
+    except (ValueError, OSError, RuntimeError):
+        return "needs_check"
+    return "applied"
+
+
 def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None, tiktok_initialized=None,
                  public=False):
     targets = manifest["targets"]
@@ -154,11 +171,7 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
                 )["video_id"]
             if cover_bytes is None:
                 return video_id
-            try:
-                youtube.set_thumbnail(video_id, cover_bytes)
-            except (ValueError, OSError, RuntimeError):
-                return video_id, "needs_check"
-            return video_id, "applied"
+            return video_id, apply_youtube_cover(youtube, video_id, cover_bytes)
 
         calls["youtube"] = send_youtube
     return calls
