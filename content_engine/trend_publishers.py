@@ -136,7 +136,8 @@ class InstagramPublishUncertainError(PublishUncertainError):
         self.code = error.code or "response"
 
 
-def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | None = None) -> str:
+def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | None = None,
+                            container_id: str = "", on_container=None) -> str:
     """Publish a reviewed Reel from a publicly reachable HTTPS media URL."""
     video_url = str(payload.get("video_url") or payload.get("media_url") or "").strip()
     if not video_url and payload.get("media_asset_id"):
@@ -209,6 +210,8 @@ def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | N
             video_url=video_url,
             caption=caption,
             share_to_feed=share_to_feed,
+            **({"container_id": container_id} if container_id else {}),
+            **({"on_container": on_container} if on_container else {}),
             **({"cover_url": str(payload["cover_url"])} if payload.get("cover_url") else {}),
         )
     except ValueError as error:

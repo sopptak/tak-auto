@@ -184,7 +184,8 @@ class InstagramClient:
             raise InstagramAPIError("Instagram 요청 실패", stage=stage, code=error.code or "response") from None
 
     def publish_reel(self, *, video_url: str, caption: str, share_to_feed: bool = True, cover_url: str = "",
-                     poll_attempts: int = 6, poll_interval_seconds: float = 10.0) -> InstagramPublishResult:
+                     poll_attempts: int = 12, poll_interval_seconds: float = 10.0,
+                     container_id: str = "", on_container: Callable[[str], None] | None = None) -> InstagramPublishResult:
         parsed = urlsplit(video_url.strip())
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError("Instagram 릴스 영상은 공개 HTTPS URL이어야 합니다.")
@@ -201,12 +202,18 @@ class InstagramClient:
             if cover.scheme != "https" or not cover.hostname or cover.username or cover.password:
                 raise ValueError("Instagram 썸네일은 공개 HTTPS URL이어야 합니다.")
             fields["cover_url"] = cover_url
-        container = self._reel_request(
-            "릴스 접수", "POST", f"{self._base}/{self.instagram_user_id}/media", fields=fields,
-        )
-        container_id = str(container.get("id") or "").strip()
-        if not container_id:
-            raise InstagramAPIError("Instagram 릴스 컨테이너 ID가 응답에 없습니다.", stage="릴스 접수", code="missing_id")
+        if container_id:
+            if not re.fullmatch(r"[0-9]+", container_id):
+                raise ValueError("Instagram 릴스 접수 ID가 올바르지 않습니다.")
+        else:
+            container = self._reel_request(
+                "릴스 접수", "POST", f"{self._base}/{self.instagram_user_id}/media", fields=fields,
+            )
+            container_id = str(container.get("id") or "").strip()
+            if not container_id:
+                raise InstagramAPIError("Instagram 릴스 컨테이너 ID가 응답에 없습니다.", stage="릴스 접수", code="missing_id")
+            if on_container:
+                on_container(container_id)
 
         # Step 2: wait for Meta to finish fetching/transcoding the video.
         status: Mapping[str, object] = {}

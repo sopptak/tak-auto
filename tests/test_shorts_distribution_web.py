@@ -90,7 +90,7 @@ class DistributionWebTests(TestCase):
                                        mode="public_selected")
         store = Mock()
         store.claim_upload.return_value = {"status": "uploading"}
-        store.claim_instagram_retry.side_effect = [True, False]
+        store.claim_instagram_retry.side_effect = [{"instagram_container": "12345"}, None]
         send = Mock(return_value="reel-1")
         with patch("content_engine.shorts_distribution.destinations", return_value={"instagram": send}):
             results = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
@@ -103,7 +103,8 @@ class DistributionWebTests(TestCase):
             draft["targets"]["youtube"] = "yt"
             with self.assertRaises(ValueError):
                 dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent, instagram_retry=True)
-        send.assert_called_once_with()
+        send.assert_called_once()
+        self.assertEqual(send.call_args.kwargs["container_id"], "12345")
         store.complete_upload.assert_called_once_with(_upload_key(draft, "instagram"), "reel-1")
 
     def test_instagram_ambiguous_publish_remains_locked_and_reports_safe_error(self):
@@ -414,7 +415,7 @@ class DistributionWebTests(TestCase):
         store.claim_upload.side_effect = lambda key: {"video_id": "existing-youtube"} if key == existing_key else None
         calls = {"youtube": Mock(side_effect=finish),
                  "threads": Mock(side_effect=lambda: finish("new-thread")),
-                 "instagram": Mock(side_effect=lambda: finish("new-reel"))}
+                 "instagram": Mock(side_effect=lambda **kwargs: finish("new-reel"))}
         with patch("content_engine.shorts_distribution.destinations", return_value=calls) as destinations:
             result = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
         self.assertTrue(destinations.call_args.kwargs["public"])

@@ -58,6 +58,12 @@ class MediaAssetRouteTests(unittest.TestCase):
         video = b"\x00\x00\x00\x0cftypisomvideo-for-test"
         store = app._media_asset_store()
         asset = store.save_stream(BytesIO(video), len(video), "clip.mp4")
+        signed_video = urlparse(store.signed_url(asset.asset_id))
+        url = f"{self.base_url}{signed_video.path}?{signed_video.query}"
+        with urlopen(Request(url, method="HEAD"), timeout=5) as response:
+            self.assertEqual(response.headers["Content-Type"], "video/mp4")
+            self.assertEqual(int(response.headers["Content-Length"]), len(video))
+            self.assertEqual(response.read(), b"")
         png = BytesIO()
         Image.new("RGB", (720, 1280), "teal").save(png, "PNG")
         upload = self.base_url + "/shorts-distribution/cover-upload"

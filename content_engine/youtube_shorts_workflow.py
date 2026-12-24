@@ -71,29 +71,42 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
     def read_upload(self, key: str):
         return self._read_state(self._upload_db_key(key))
 
-    def claim_instagram_retry(self, key: str) -> bool:
+    def claim_instagram_retry(self, key: str) -> dict | None:
         """Reserve an explicit retry of a stale legacy claim or a pre-publication failure."""
         with self._connection() as connection:
             row = connection.execute(
                 """update tak_auto_private.youtube_shorts_state
-                   set payload = jsonb_build_object('status', 'uploading', 'instagram_retry', true),
+                   set payload = jsonb_build_object('status', 'uploading', 'instagram_retry', true) ||
+                       jsonb_strip_nulls(jsonb_build_object('instagram_container', payload->>'instagram_container')),
                        updated_at = now()
                    where key = %s and payload->>'status' = 'uploading'
                      and not (payload ? 'video_id' or payload ? 'request_id')
                      and ((payload = '{"status":"uploading"}'::jsonb and updated_at < now() - interval '10 minutes')
                           or payload->>'instagram_retryable' = 'true')
-                   returning key""", (self._upload_db_key(key),),
+                   returning payload""", (self._upload_db_key(key),),
             ).fetchone()
-        return row is not None
+        return row[0] if row else None
+
+    def record_instagram_container(self, key: str, container_id: str):
+        with self._connection() as connection:
+            row = connection.execute(
+                """update tak_auto_private.youtube_shorts_state
+                   set payload = payload || jsonb_build_object('instagram_container', %s::text), updated_at = now()
+                   where key = %s and payload->>'status' = 'uploading' and not (payload ? 'instagram_container')
+                   returning key""", (container_id, self._upload_db_key(key)),
+            ).fetchone()
+            if not row:
+                raise ValueError("Instagram 접수 기록을 저장할 수 없습니다.")
 
     def record_instagram_error(self, key: str, stage: str, code: str, retryable: bool):
         with self._connection() as connection:
             connection.execute(
                 """update tak_auto_private.youtube_shorts_state
-                   set payload = payload || jsonb_build_object('instagram_stage', %s::text,
+                   set payload = (case when %s then payload - 'instagram_container' else payload end)
+                       || jsonb_build_object('instagram_stage', %s::text,
                        'instagram_code', %s::text, 'instagram_retryable', %s::boolean), updated_at = now()
                    where key = %s and payload->>'status' = 'uploading' and not (payload ? 'video_id')""",
-                (stage, code, retryable, self._upload_db_key(key)),
+                (code.split("/")[0] in {"ERROR", "EXPIRED"}, stage, code, retryable, self._upload_db_key(key)),
             )
 
     def latest_tiktok_request(self) -> str | None:

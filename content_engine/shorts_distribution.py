@@ -276,9 +276,12 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
         key = _upload_key(draft, platform)
         if platform == "tiktok" and draft.get("tiktok_replacement_id") and store.read_upload(key) is None:
             _verify_tiktok_replacement(draft, store, data_dir=data_dir)
+        container_id = ""
         if instagram_retry:
-            if not store.claim_instagram_retry(key):
+            claim = store.claim_instagram_retry(key)
+            if not claim:
                 raise ValueError("기존 접수 상태가 변경됐습니다. Instagram에서 게시 여부를 확인하세요.")
+            container_id = claim.get("instagram_container", "")
             previous = None
         else:
             previous = store.claim_upload(key)
@@ -301,13 +304,18 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
             if previous.get("tiktok_error"):
                 existing["reason"] = previous["tiktok_error"]
             if platform == "instagram" and not saved_id:
+                existing["resume"] = bool(previous.get("instagram_container"))
                 existing.update(stage=previous.get("instagram_stage", ""), reason=previous.get("instagram_code", ""),
                                 retryable=previous.get("instagram_retryable", previous == {"status": "uploading"}))
             if saved_id and draft.get("cover_id") and platform in {"instagram", "youtube"}:
                 existing["cover"] = "existing"
             return existing
         try:
-            remote_id = call()
+            if platform == "instagram":
+                remote_id = call(container_id=container_id,
+                                 on_container=lambda value: store.record_instagram_container(key, value))
+            else:
+                remote_id = call()
         except (InstagramPublishUncertainError, PermanentPublishError) as error:
             if platform != "instagram":
                 return {"state": "check_provider", "id": None}
@@ -316,7 +324,7 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
             retryable = stage in {"릴스 접수", "영상 처리", "계정 또는 게시 설정"} and code != "PUBLISHED"
             store.record_instagram_error(key, stage, code, retryable)
             return {"state": "failed" if retryable else "check_provider", "stage": stage,
-                    "reason": code, "retryable": retryable}
+                    "reason": code, "retryable": retryable, "resume": code == "timeout"}
         except TikTokAPIError as error:
             failed = platform == "tiktok" and isinstance(error, TikTokPublishRejectedError)
             if platform == "tiktok" and (error.code or failed):

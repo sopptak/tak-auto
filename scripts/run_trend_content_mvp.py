@@ -3302,6 +3302,8 @@ def create_handler():
             if status == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.end_headers()
+            if self.command == "HEAD":
+                return
             handle.seek(start)
             remaining = length
             while remaining:
@@ -3386,7 +3388,9 @@ def create_handler():
 
         def do_HEAD(self):
             path = urlparse(self.path).path
-            if path.startswith("/media/covers/"):
+            if path.startswith("/media/assets/"):
+                self._serve_media_asset(path.removeprefix("/media/assets/"))
+            elif path.startswith("/media/covers/"):
                 self._serve_shorts_cover(path.removeprefix("/media/covers/"), signed=True)
             else:
                 self._respond("지원하지 않는 요청입니다.", 405)

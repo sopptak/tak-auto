@@ -144,8 +144,9 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             if cover_store:
                 payload["cover_url"] = cover_store.signed_url(asset.asset_id, cover_id=cover_id, ttl_seconds=1800)
 
-            def send_instagram():
-                remote_id = _publish_instagram_reel(payload, data_dir=data_dir)
+            def send_instagram(*, container_id="", on_container=None):
+                remote_id = _publish_instagram_reel(payload, data_dir=data_dir, container_id=container_id,
+                                                  on_container=on_container)
                 return (remote_id, "applied") if cover_id else remote_id
 
             calls["instagram"] = send_instagram

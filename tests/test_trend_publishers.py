@@ -501,6 +501,22 @@ class TrendPublisherTests(unittest.TestCase):
         self.assertEqual([method for method, _ in calls], ["POST", "GET", "GET"])
         self.assertFalse(any(url.endswith("/media_publish") for _, url in calls))
 
+    def test_instagram_timeout_resumes_same_container_without_second_upload(self):
+        transport = Mock(side_effect=[{"id": "12345"}, {"status_code": "IN_PROGRESS"},
+                                      {"status_code": "FINISHED"}, {"id": "98765"}])
+        client = InstagramClient(access_token="test-token", instagram_user_id="123456789",
+                                 transport=transport, sleep=Mock())
+        saved = Mock()
+        fields = {"video_url": "https://cdn.example.test/reel.mp4", "caption": "문안"}
+        with self.assertRaises(InstagramAPIError) as error:
+            client.publish_reel(**fields, poll_attempts=1, on_container=saved)
+        self.assertEqual(error.exception.code, "timeout")
+        saved.assert_called_once_with("12345")
+        result = client.publish_reel(**fields, container_id="12345")
+        self.assertEqual(result.media_id, "98765")
+        self.assertEqual([call.args[0] for call in transport.call_args_list], ["POST", "GET", "GET", "POST"])
+        self.assertEqual(transport.call_args.kwargs["fields"], {"creation_id": "12345"})
+
     def test_instagram_get_status_fields_are_query_parameters_and_token_stays_header(self):
         import json
         from urllib.parse import parse_qs, urlsplit

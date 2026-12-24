@@ -246,12 +246,13 @@ def receipt(results, *, ticket="", csrf=""):
     retry = ""
     instagram = results.get("instagram") or {}
     if ticket and set(results) == {"instagram"} and instagram.get("retryable"):
+        action = "Instagram 기존 접수 이어서 게시" if instagram.get("resume") else "Instagram만 다시 게시"
         retry = f'''<form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
 <label><input type="checkbox" name="confirm" value="yes" required>
 Instagram 릴스 목록에 이 영상이 없는 것을 확인했고, Instagram에만 다시 게시하는 데 동의합니다.</label>
-<button type="submit" name="mode" value="retry_instagram">Instagram만 다시 게시</button>
+<button type="submit" name="mode" value="retry_instagram">{action}</button>
 <p data-approval-status role="status"></p></form>'''
     if ticket and video_id and youtube.get("cover") in {"processing", "needs_check"}:
         retry = f'''<form action="/shorts-distribution/approve" method="post">
