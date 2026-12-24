@@ -84,6 +84,47 @@ class DistributionWebTests(TestCase):
         self.assertEqual(row["cover"], "needs_check")
         store.complete_upload.assert_called_once_with(_upload_key(draft, "youtube"), "video123")
 
+    def test_instagram_retry_is_single_account_and_cannot_repeat(self):
+        from content_engine.shorts_distribution_page import receipt
+        draft, ticket = prepare_review(self.asset, ["instagram"], self.targets, "제목", "설명", b"x" * 32,
+                                       mode="public_selected")
+        store = Mock()
+        store.claim_upload.return_value = {"status": "uploading"}
+        store.claim_instagram_retry.side_effect = [True, False]
+        send = Mock(return_value="reel-1")
+        with patch("content_engine.shorts_distribution.destinations", return_value={"instagram": send}):
+            results = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+            self.assertIn("Instagram만 다시 게시", receipt(results, ticket=ticket))
+            send.assert_not_called()
+            results = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent, instagram_retry=True)
+            self.assertEqual(results["instagram"]["id"], "reel-1")
+            with self.assertRaises(ValueError):
+                dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent, instagram_retry=True)
+            draft["targets"]["youtube"] = "yt"
+            with self.assertRaises(ValueError):
+                dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent, instagram_retry=True)
+        send.assert_called_once_with()
+        store.complete_upload.assert_called_once_with(_upload_key(draft, "instagram"), "reel-1")
+
+    def test_instagram_ambiguous_publish_remains_locked_and_reports_safe_error(self):
+        from content_engine.instagram_publisher import InstagramAPIError
+        from content_engine.trend_publishers import InstagramPublishUncertainError
+        from content_engine.shorts_distribution_page import receipt
+        draft, ticket = prepare_review(self.asset, ["instagram"], self.targets, "제목", "", b"x" * 32,
+                                       mode="public_selected")
+        store = Mock()
+        store.claim_upload.return_value = None
+        error = InstagramPublishUncertainError(InstagramAPIError("sensitive", stage="최종 게시", code="190/463"))
+        with patch("content_engine.shorts_distribution.destinations", return_value={"instagram": Mock(side_effect=error)}):
+            results = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+        self.assertFalse(results["instagram"]["retryable"])
+        html = receipt(results, ticket=ticket)
+        self.assertIn("최종 게시", html)
+        self.assertIn("190/463", html)
+        self.assertNotIn("sensitive", html)
+        self.assertNotIn("Instagram만 다시 게시", html)
+        store.record_instagram_error.assert_called_once_with(_upload_key(draft, "instagram"), "최종 게시", "190/463", False)
+
     def test_pending_youtube_thumbnail_retry_uses_existing_upload_and_never_dispatches(self):
         from content_engine.youtube_publisher import YouTubeVideoStatus
 

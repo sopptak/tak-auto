@@ -178,6 +178,19 @@ class TrendPublisherTests(unittest.TestCase):
         self.assertEqual(calls[0][2]["cover_url"], "https://cdn.example.test/cover.jpg?expires=1700000000")
         self.assertEqual(calls[-1][2]["creation_id"], "container-1")
 
+    def test_instagram_error_shows_stage_and_code_without_response_details(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        error = HTTPError("https://graph.instagram.com", 400, "Bad request", {},
+                          BytesIO(b'{"error":{"code":9004,"error_subcode":2207052,"message":"private"}}'))
+        client = InstagramClient(access_token="test-token", instagram_user_id="123456789")
+        with patch("content_engine.instagram_publisher.urlopen", side_effect=error):
+            with self.assertRaises(InstagramAPIError) as rejected:
+                client.publish_reel(video_url="https://cdn.example.test/approved.mp4", caption="문안")
+        self.assertEqual(rejected.exception.stage, "릴스 접수")
+        self.assertEqual(rejected.exception.code, "9004/2207052")
+        self.assertNotIn("private", str(rejected.exception))
+
     def test_instagram_client_never_publishes_before_container_is_finished(self):
         calls = []
         def transport(method, url, *, access_token, fields=None, timeout_seconds=30.0):

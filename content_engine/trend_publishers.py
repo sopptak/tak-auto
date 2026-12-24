@@ -129,6 +129,13 @@ def _publish_youtube_short(payload: Mapping[str, object]) -> str:
 
 
 
+class InstagramPublishUncertainError(PublishUncertainError):
+    def __init__(self, error):
+        super().__init__("Instagram 릴스 게시 결과를 확정할 수 없습니다. 계정의 릴스 목록과 게시 상태를 확인하세요.")
+        self.stage = error.stage or "응답 확인"
+        self.code = error.code or "response"
+
+
 def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | None = None) -> str:
     """Publish a reviewed Reel from a publicly reachable HTTPS media URL."""
     video_url = str(payload.get("video_url") or payload.get("media_url") or "").strip()
@@ -206,12 +213,10 @@ def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | N
         )
     except ValueError as error:
         raise PermanentPublishError(str(error)) from error
-    except InstagramAPIError:
+    except InstagramAPIError as error:
         # Container creation, processing, or final publish may have reached Meta.
         # Require manual reconciliation instead of an automatic duplicate attempt.
-        raise PublishUncertainError(
-            "Instagram 릴스 게시 결과를 확정할 수 없습니다. 계정의 릴스 목록과 게시 상태를 확인하세요."
-        ) from None
+        raise InstagramPublishUncertainError(error) from None
     return result.media_id
 
 

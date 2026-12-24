@@ -220,8 +220,12 @@ def _result_text(row):
     parts = [RESULT_LABELS.get(row["state"], "계정에서 결과 확인 필요")]
     if row.get("id"):
         parts.append(f'접수 ID {escape(str(row["id"]))}')
+    if row.get("stage"):
+        parts.append(f'단계 {escape(str(row["stage"]))}')
     if row.get("reason"):
         parts.append(f'오류 코드 {escape(str(row["reason"]))}')
+        if row["reason"].split("/")[0] == "190":
+            parts.append("Instagram 계정 재연결 필요")
     if row.get("cover") == "applied":
         parts.append("썸네일 전송 완료")
     if row.get("cover") == "processing":
@@ -240,6 +244,15 @@ def receipt(results, *, ticket="", csrf=""):
     studio = (f'<p><a href="https://studio.youtube.com/video/{quote(str(video_id), safe="")}/edit" '
               'target="_blank" rel="noopener noreferrer">YouTube Studio에서 확인</a></p>' if video_id else "")
     retry = ""
+    instagram = results.get("instagram") or {}
+    if ticket and set(results) == {"instagram"} and instagram.get("retryable"):
+        retry = f'''<form action="/shorts-distribution/approve" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
+<label><input type="checkbox" name="confirm" value="yes" required>
+Instagram 릴스 목록에 이 영상이 없는 것을 확인했고, Instagram에만 다시 게시하는 데 동의합니다.</label>
+<button type="submit" name="mode" value="retry_instagram">Instagram만 다시 게시</button>
+<p data-approval-status role="status"></p></form>'''
     if ticket and video_id and youtube.get("cover") in {"processing", "needs_check"}:
         retry = f'''<form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">

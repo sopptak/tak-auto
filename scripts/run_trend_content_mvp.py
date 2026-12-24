@@ -3782,7 +3782,8 @@ def create_handler():
                     copyfile(asset.path, clip)
                     if digest(clip) != draft["sha256"]:
                         raise ValueError("검토 이후 영상이 변경됐습니다. 다시 검토하세요.")
-                    results = dispatch_review(draft, clip, _youtube_channel_vault().store, data_dir=DATA_DIR)
+                    results = dispatch_review(draft, clip, _youtube_channel_vault().store, data_dir=DATA_DIR,
+                                              instagram_retry=field("mode") == "retry_instagram")
                 self._shorts_distribution_response(receipt(results, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
             except (MediaAssetError, ValueError) as error:
                 self._shorts_distribution_selection(str(error), 400)

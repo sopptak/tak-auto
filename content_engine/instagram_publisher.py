@@ -25,6 +25,21 @@ class InstagramConfigurationError(ValueError):
 class InstagramAPIError(RuntimeError):
     """Instagram Graph API or transport failure."""
 
+    def __init__(self, message, *, stage="", code=""):
+        super().__init__(message)
+        self.stage = stage
+        self.code = code
+
+
+def _graph_error(payload, fallback):
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if isinstance(error, dict) and type(error.get("code")) is int:
+        code = str(error["code"])
+        if type(error.get("error_subcode")) is int:
+            code += "/" + str(error["error_subcode"])
+        return code
+    return fallback
+
 
 @dataclass(frozen=True)
 class InstagramPublishResult:
@@ -54,10 +69,14 @@ def _request_json(method: str, url: str, *, access_token: str,
         with urlopen(request, timeout=timeout_seconds) as response:
             raw = response.read(1_000_001)
     except HTTPError as error:
-        # Do not expose response bodies, tokens, or request URLs.
-        raise InstagramAPIError(f"Instagram API 요청 실패 (HTTP {error.code}).") from None
+        code = f"HTTP {error.code}"
+        try:
+            code = _graph_error(json.loads(error.read(65536)), code)
+        except (ValueError, OSError):
+            pass
+        raise InstagramAPIError("Instagram API 요청 실패", code=code) from None
     except (URLError, TimeoutError, OSError):
-        raise InstagramAPIError("Instagram API 통신 결과를 확인할 수 없습니다.") from None
+        raise InstagramAPIError("Instagram API 통신 결과를 확인할 수 없습니다.", code="network") from None
     if len(raw) > 1_000_000:
         raise InstagramAPIError("Instagram API 응답이 너무 큽니다.")
     try:
@@ -67,7 +86,7 @@ def _request_json(method: str, url: str, *, access_token: str,
     if not isinstance(result, dict):
         raise InstagramAPIError("Instagram API 응답 형식이 올바르지 않습니다.")
     if result.get("error"):
-        raise InstagramAPIError("Instagram이 요청을 거부했습니다. 계정 권한과 영상 URL을 확인하세요.")
+        raise InstagramAPIError("Instagram이 요청을 거부했습니다.", code=_graph_error(result, "rejected"))
     return result
 
 
@@ -157,6 +176,13 @@ class InstagramClient:
             raise InstagramAPIError("Instagram API 응답의 미디어 ID가 요청과 일치하지 않습니다.")
         return result
 
+    def _reel_request(self, stage, method, url, *, fields):
+        try:
+            return self.transport(method, url, access_token=self.access_token,
+                                  fields=fields, timeout_seconds=self.timeout_seconds)
+        except InstagramAPIError as error:
+            raise InstagramAPIError("Instagram 요청 실패", stage=stage, code=error.code or "response") from None
+
     def publish_reel(self, *, video_url: str, caption: str, share_to_feed: bool = True, cover_url: str = "",
                      poll_attempts: int = 6, poll_interval_seconds: float = 10.0) -> InstagramPublishResult:
         parsed = urlsplit(video_url.strip())
@@ -175,45 +201,42 @@ class InstagramClient:
             if cover.scheme != "https" or not cover.hostname or cover.username or cover.password:
                 raise ValueError("Instagram 썸네일은 공개 HTTPS URL이어야 합니다.")
             fields["cover_url"] = cover_url
-        container = self.transport(
-            "POST", f"{self._base}/{self.instagram_user_id}/media",
-            access_token=self.access_token,
-            fields=fields,
-            timeout_seconds=self.timeout_seconds,
+        container = self._reel_request(
+            "릴스 접수", "POST", f"{self._base}/{self.instagram_user_id}/media", fields=fields,
         )
         container_id = str(container.get("id") or "").strip()
         if not container_id:
-            raise InstagramAPIError("Instagram 릴스 컨테이너 ID가 응답에 없습니다.")
+            raise InstagramAPIError("Instagram 릴스 컨테이너 ID가 응답에 없습니다.", stage="릴스 접수", code="missing_id")
 
         # Step 2: wait for Meta to finish fetching/transcoding the video.
         status: Mapping[str, object] = {}
         for attempt in range(poll_attempts):
-            status = self.transport(
-                "GET", f"{self._base}/{container_id}",
-                access_token=self.access_token,
+            status = self._reel_request(
+                "영상 처리", "GET", f"{self._base}/{container_id}",
                 fields={"fields": "status_code,status"},
-                timeout_seconds=self.timeout_seconds,
             )
             code = str(status.get("status_code") or "").upper()
             if code == "FINISHED":
                 break
             if code in {"ERROR", "EXPIRED"}:
-                raise InstagramAPIError("Instagram 영상 컨테이너 처리에 실패했습니다. 영상 형식과 공개 URL을 확인하세요.")
-            if code not in {"IN_PROGRESS", "PUBLISHED"}:
-                raise InstagramAPIError("Instagram 영상 처리 상태를 확인할 수 없습니다.")
+                subcode = re.search(r"\b\d{5,10}\b", str(status.get("status") or ""))
+                raise InstagramAPIError("Instagram 영상 처리 실패", stage="영상 처리",
+                                        code=f"{code}/{subcode[0]}" if subcode else code)
+            if code != "IN_PROGRESS":
+                raise InstagramAPIError("Instagram 영상 처리 상태를 확인할 수 없습니다.", stage="영상 처리",
+                                        code="PUBLISHED" if code == "PUBLISHED" else "unknown_status")
             if attempt < poll_attempts - 1:
                 self.sleep(poll_interval_seconds)
         else:
-            raise InstagramAPIError("Instagram 영상 처리가 아직 끝나지 않았습니다. 게시하지 않았습니다.")
+            raise InstagramAPIError("Instagram 영상 처리가 아직 끝나지 않았습니다. 게시하지 않았습니다.",
+                                    stage="영상 처리", code="timeout")
 
         # Step 3: publish only after the container is FINISHED.
-        published = self.transport(
-            "POST", f"{self._base}/{self.instagram_user_id}/media_publish",
-            access_token=self.access_token,
+        published = self._reel_request(
+            "최종 게시", "POST", f"{self._base}/{self.instagram_user_id}/media_publish",
             fields={"creation_id": container_id},
-            timeout_seconds=self.timeout_seconds,
         )
         media_id = str(published.get("id") or "").strip()
         if not media_id:
-            raise InstagramAPIError("Instagram 게시 응답에 미디어 ID가 없습니다.")
+            raise InstagramAPIError("Instagram 게시 응답에 미디어 ID가 없습니다.", stage="최종 게시", code="missing_id")
         return InstagramPublishResult(media_id=media_id)

@@ -15,6 +15,8 @@ from scripts.run_daily_news_shorts import upload_client
 
 from .social_oauth import SocialOAuthClient, SocialOAuthError, TOKEN_FILE_NAME, _fernet
 from .social_oauth_storage import open_social_token_vault
+from .trend_publishers import InstagramPublishUncertainError
+from .publishing_queue import PermanentPublishError
 from .tiktok_publisher import TikTokAPIError, TikTokClient, TikTokPublishRejectedError
 
 PURPOSE = "tak-auto-shorts-distribution"
@@ -246,8 +248,10 @@ def _verify_tiktok_replacement(draft, store, *, data_dir):
         raise ValueError("기존 접수가 0바이트의 복구 불가 상태인지 확인할 수 없습니다.")
 
 
-def dispatch_review(draft, clip, store, *, data_dir):
+def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
     # Production uses the same persistent database as the private YouTube flow.
+    if instagram_retry and (draft.get("mode") != "public_selected" or set(draft["targets"]) != {"instagram"}):
+        raise ValueError("Instagram만 선택해 다시 검토해 주세요.")
     tiktok_request_id = None
     tiktok_lease = uuid4().hex
 
@@ -272,7 +276,12 @@ def dispatch_review(draft, clip, store, *, data_dir):
         key = _upload_key(draft, platform)
         if platform == "tiktok" and draft.get("tiktok_replacement_id") and store.read_upload(key) is None:
             _verify_tiktok_replacement(draft, store, data_dir=data_dir)
-        previous = store.claim_upload(key)
+        if instagram_retry:
+            if not store.claim_instagram_retry(key):
+                raise ValueError("기존 접수 상태가 변경됐습니다. Instagram에서 게시 여부를 확인하세요.")
+            previous = None
+        else:
+            previous = store.claim_upload(key)
         if (platform == "tiktok" and previous and previous.get("tiktok_error") == "access_token_invalid"
                 and not previous.get("request_id") and not previous.get("video_id")):
             reconnected_at = draft["accounts"]["tiktok"].get("connected_at")
@@ -291,11 +300,23 @@ def dispatch_review(draft, clip, store, *, data_dir):
                         "id": saved_id or previous.get("request_id")}
             if previous.get("tiktok_error"):
                 existing["reason"] = previous["tiktok_error"]
+            if platform == "instagram" and not saved_id:
+                existing.update(stage=previous.get("instagram_stage", ""), reason=previous.get("instagram_code", ""),
+                                retryable=previous.get("instagram_retryable", previous == {"status": "uploading"}))
             if saved_id and draft.get("cover_id") and platform in {"instagram", "youtube"}:
                 existing["cover"] = "existing"
             return existing
         try:
             remote_id = call()
+        except (InstagramPublishUncertainError, PermanentPublishError) as error:
+            if platform != "instagram":
+                return {"state": "check_provider", "id": None}
+            stage = getattr(error, "stage", "계정 또는 게시 설정")
+            code = getattr(error, "code", "configuration")
+            retryable = stage in {"릴스 접수", "영상 처리", "계정 또는 게시 설정"} and code != "PUBLISHED"
+            store.record_instagram_error(key, stage, code, retryable)
+            return {"state": "failed" if retryable else "check_provider", "stage": stage,
+                    "reason": code, "retryable": retryable}
         except TikTokAPIError as error:
             failed = platform == "tiktok" and isinstance(error, TikTokPublishRejectedError)
             if platform == "tiktok" and (error.code or failed):
