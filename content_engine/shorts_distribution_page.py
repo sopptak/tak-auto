@@ -2,7 +2,7 @@
 from html import escape
 from urllib.parse import quote
 
-from scripts.review_and_send_short import MODES
+from scripts.review_and_send_short import MAX_COMMON_CAPTION, MAX_THREADS_CAPTION, MODES
 from .operator_policies import POLICY_LINKS
 from .shorts_distribution import PUBLIC_MODES, PUBLIC_PLATFORMS
 
@@ -165,7 +165,8 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
 <details><summary>이미 등록한 영상 선택</summary>
 <label>등록된 영상 <select name="asset">{"".join(items)}</select></label></details>
 <label>제목 <input name="title" required maxlength="100"></label>
-<label>소개글과 해시태그 <textarea name="caption" maxlength="2200" rows="3"></textarea></label>
+<label>소개글과 해시태그 <textarea name="caption" maxlength="{MAX_COMMON_CAPTION}" rows="4" aria-describedby="shorts-caption-help"></textarea></label>
+<small id="shorts-caption-help">Threads는 {MAX_THREADS_CAPTION}자까지입니다. 더 긴 글은 검토 화면에서 Threads용으로 줄인 내용을 보여드립니다.</small>
 <fieldset><legend>공개 게시할 채널</legend>{"".join(checks)}</fieldset>
 <details><summary>썸네일 추가 (선택)</summary>{_cover_input()}</details>
 <p role="alert"></p><button type="submit" name="mode" value="public_selected"{disabled}>게시 전 검토</button>
@@ -189,9 +190,19 @@ def confirmation(draft, ticket, csrf):
                  'style="max-width:100%;max-height:320px;object-fit:contain"><figcaption>게시용 썸네일</figcaption></figure>'
                  '<p>선택한 YouTube·Instagram에 적용합니다. Threads는 영상 프레임을 사용하고 '
                  '게시 화면에서 최종 표지를 확인하세요.</p>')
+    caption = escape(draft["caption"]).replace(chr(10), "<br>")
+    if "threads_caption" in draft:
+        full_platforms = "·".join(LABELS[key] for key in draft["accounts"] if key != "threads")
+        original = f'<h3>{full_platforms} 소개글</h3><p>{caption}</p>' if full_platforms else ""
+        threads_text = escape(draft["threads_caption"]).replace(chr(10), "<br>")
+        caption = (f'{original}<h3>Threads 소개글</h3>'
+                   f'<p>글이 {MAX_THREADS_CAPTION}자를 넘어, Threads에는 아래 문구만 게시됩니다.</p>'
+                   f'<p>{threads_text}</p>')
+    else:
+        caption = f'<p>{caption}</p>'
     return f'''<section><h2 tabindex="-1">{escape(draft["title"])}</h2>
 <p>{escape(draft["filename"])}</p><video controls preload="metadata" src="{url}"></video>
-{cover}<p>{escape(draft["caption"]).replace(chr(10), "<br>")}</p><ul>{items}</ul></section>
+{cover}{caption}<ul>{items}</ul></section>
 <form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">

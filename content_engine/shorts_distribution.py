@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import jwt
 
-from scripts.review_and_send_short import MODES, destinations, digest, linked, print_review
+from scripts.review_and_send_short import MAX_THREADS_CAPTION, MODES, destinations, digest, linked, print_review
 
 from .social_oauth import SocialOAuthClient, SocialOAuthError, TOKEN_FILE_NAME, _fernet
 from .social_oauth_storage import open_social_token_vault
@@ -56,10 +56,17 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
     if replacement_id and (mode != "selected" or selected != ["tiktok"]):
         raise ValueError("새 접수는 TikTok 초안 한 건만 검토할 수 있습니다.")
     approved = {key: configs[key] for key in selected}
-    if not title.strip() or len(title) > 100:
-        raise ValueError("제목을 1~100자로 입력하세요.")
+    threads_caption = None
+    if "threads" in approved and len(caption) > MAX_THREADS_CAPTION:
+        excerpt = caption[:MAX_THREADS_CAPTION - 1].rstrip()
+        # Stop before a cut-off word or hashtag when there is a nearby boundary.
+        if len(excerpt) == MAX_THREADS_CAPTION - 1 and not caption[len(excerpt)].isspace():
+            words = excerpt.rsplit(maxsplit=1)
+            if len(words) == 2 and len(words[0]) >= MAX_THREADS_CAPTION - 40:
+                excerpt = words[0]
+        threads_caption = excerpt + "…"
     draft = print_review(asset.path, {key: row["id"] for key, row in approved.items()},
-                         title, caption, asset.asset_id)
+                         title, caption, asset.asset_id, threads_caption=threads_caption)
     draft["filename"] = asset.filename
     draft.pop("video")
     draft["accounts"] = approved

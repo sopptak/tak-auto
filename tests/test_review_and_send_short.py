@@ -30,6 +30,27 @@ class ReviewedShortDistributionTests(TestCase):
                     client.assert_called_once_with(data_dir=effective)
                     client.return_value.publish_video.assert_not_called()
 
+    def test_approved_dispatch_sends_the_reviewed_caption_for_each_platform(self):
+        with TemporaryDirectory() as temporary:
+            data_dir = Path(temporary)
+            key, origin = "a" * 32, "https://media.example.com"
+            payload = b"\x00\x00\x00\x18ftypmp42" + b"\0" * 32
+            asset = MediaAssetStore(data_dir, key, origin).save_stream(io.BytesIO(payload), len(payload), "short.mp4")
+            caption = "가" * 650
+            short_caption = "가" * 499 + "…"
+            manifest = print_review(asset.path, {"threads": "th", "instagram": "ig"}, "제목", caption,
+                                    asset.asset_id, threads_caption=short_caption)
+            with patch.dict(os.environ, {"TAK_AUTO_MEDIA_SIGNING_KEY": key, "TAK_AUTO_PUBLIC_URL": origin}), \
+                    patch("scripts.review_and_send_short._threads_client") as threads, \
+                    patch("scripts.review_and_send_short.linked"), \
+                    patch("scripts.review_and_send_short._publish_instagram_reel") as instagram:
+                threads.return_value.get_profile.return_value.id = "th"
+                calls = destinations(manifest, asset.path, None, approved_web_review=True, data_dir=data_dir)
+                calls["threads"]()
+                calls["instagram"]()
+                self.assertEqual(threads.return_value.publish_video.call_args.kwargs["caption"], short_caption)
+                self.assertEqual(instagram.call_args.args[0]["caption"], caption)
+
     def test_threads_waits_for_processing_before_publish(self):
         transport = Mock(side_effect=[{"id": "123"}, {"status": "IN_PROGRESS"},
                                       {"status": "FINISHED"}, {"id": "456"}])

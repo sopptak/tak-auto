@@ -29,6 +29,8 @@ from scripts.run_daily_news_shorts import upload_client, upload_one
 MODES = {"youtube": "비공개", "threads": "계정 공개 범위로 영상 게시",
          "instagram": "계정 공개 범위로 릴스 게시", "tiktok": "받은편지함 초안 · 설명 입력과 최종 게시는 TikTok 앱에서"}
 META_TARGETS = {"threads", "instagram"}
+MAX_THREADS_CAPTION = 500
+MAX_COMMON_CAPTION = 2200
 
 
 def digest(path):
@@ -36,18 +38,26 @@ def digest(path):
         return file_digest(handle, "sha256").hexdigest()
 
 
-def print_review(path, destinations, title, caption, asset_id):
+def print_review(path, destinations, title, caption, asset_id, *, threads_caption=None):
     if path.suffix.lower() != ".mp4" or not 12 <= path.stat().st_size <= 100 * 1024 * 1024:
         raise ValueError("검토할 MP4는 100MB 이하여야 합니다.")
     with path.open("rb") as handle:
         if handle.read(12)[4:8] != b"ftyp":
             raise ValueError("MP4 헤더를 확인할 수 없습니다.")
-    if not title.strip() or len(title) > 100 or len(caption) > (500 if "threads" in destinations else 2200):
-        raise ValueError("제목 또는 플랫폼별 설명 길이를 확인하세요.")
-    if any(char in title + caption for char in "<>"):
+    if not title.strip() or len(title) > 100:
+        raise ValueError("제목을 1~100자로 입력하세요.")
+    if len(caption) > MAX_COMMON_CAPTION:
+        raise ValueError(f"소개글과 해시태그는 {MAX_COMMON_CAPTION:,}자 이하로 입력하세요.")
+    threads_text = caption if threads_caption is None else threads_caption
+    if "threads" in destinations and len(threads_text) > MAX_THREADS_CAPTION:
+        raise ValueError(f"Threads 소개글은 {MAX_THREADS_CAPTION}자까지입니다. 글을 줄이거나 Threads 선택을 해제하세요.")
+    if any(char in title + caption + threads_text for char in "<>"):
         raise ValueError("제목과 설명에서 꺾쇠를 빼 주세요.")
-    return {"video": str(path.resolve()), "sha256": digest(path), "targets": destinations,
-            "title": title, "caption": caption, "asset_id": asset_id}
+    review = {"video": str(path.resolve()), "sha256": digest(path), "targets": destinations,
+              "title": title, "caption": caption, "asset_id": asset_id}
+    if "threads" in destinations and threads_caption is not None:
+        review["threads_caption"] = threads_caption
+    return review
 
 
 def write_review(manifest, path):
@@ -108,7 +118,9 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             threads = _threads_client(data_dir=data_dir)
             if threads.get_profile().id != targets["threads"]:
                 raise ValueError("Threads 연결 계정이 검토한 계정과 다릅니다.")
-            calls["threads"] = lambda: threads.publish_video(video_url=url, caption=caption).id
+            calls["threads"] = lambda: threads.publish_video(
+                video_url=url, caption=manifest.get("threads_caption", caption),
+            ).id
         if "instagram" in targets:
             linked("instagram_reels", "instagram_business_content_publish", targets["instagram"], data_dir=data_dir)
             payload = {"video_url": url, "caption": caption}

@@ -126,6 +126,32 @@ class DistributionWebTests(TestCase):
         self.assertIn("<b>Threads</b>", html)
         self.assertNotIn("<b>Instagram</b>", html)
 
+    def test_long_intro_has_a_separate_signed_threads_preview(self):
+        from html import unescape
+        import re
+
+        caption = "토지 경매 검토 내용입니다. " * 45 + "#토지경매"
+        handler = self.handler(asset="test-asset", title="제목", mode="public_selected",
+                               caption=caption, target=["youtube", "threads", "instagram"])
+        with patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler._handle_shorts_distribution(approve=False)
+        send.assert_not_called()
+        html = handler._shorts_distribution_response.call_args.args[0]
+        self.assertIn("YouTube·Instagram 소개글", html)
+        self.assertIn("Threads 소개글", html)
+        self.assertIn("#토지경매", html)
+        self.assertIn("일괄 공개 게시 승인", html)
+        ticket = unescape(re.search(r'name="ticket" value="([^"]+)"', html)[1])
+        draft = open_review(ticket, web._LOCAL_CSRF_TOKEN.encode(), self.targets)
+        self.assertEqual(draft["caption"], caption)
+        self.assertLessEqual(len(draft["threads_caption"]), 500)
+        self.assertTrue(draft["threads_caption"].endswith("…"))
+        self.assertTrue(caption.startswith(draft["threads_caption"][:-1]))
+        for selected, size in ((["threads"], 500), (["instagram"], 501)):
+            draft, _ = prepare_review(self.asset, selected, self.targets, "제목", "가" * size, b"x" * 32,
+                                      mode="public_selected")
+            self.assertNotIn("threads_caption", draft)
+
     def test_public_review_does_not_silently_drop_a_disconnected_account(self):
         del self.targets["instagram"]
         handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", mode="public")
