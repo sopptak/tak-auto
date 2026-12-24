@@ -295,7 +295,9 @@ class TikTokClient:
     def publish_video(self, *, video_path: Path | str, title: str, privacy_level: str,
                       disable_comment: bool = False, disable_duet: bool = False,
                       disable_stitch: bool = False, is_aigc: bool = False,
-                      poll_attempts: int = 12, poll_interval_seconds: float = 5.0) -> TikTokPublishResult:
+                      poll_attempts: int = 12, poll_interval_seconds: float = 5.0,
+                      on_initialized: Callable[[str], None] | None = None,
+                      reviewed_creator: Mapping[str, object] | None = None) -> TikTokPublishResult:
         path = Path(video_path).expanduser()
         if not path.is_file() or path.suffix.lower() != ".mp4":
             raise ValueError("TikTok 게시 파일은 존재하는 MP4 파일이어야 합니다.")
@@ -312,6 +314,14 @@ class TikTokClient:
             raise ValueError("TikTok 게시 상태 확인 횟수는 1~30회여야 합니다.")
 
         creator = self.creator_info()
+        if reviewed_creator is not None:
+            if creator.get("creator_username") != reviewed_creator["username"]:
+                raise ValueError("TikTok 계정이 변경됐습니다. 다시 검토하세요.")
+            if creator.get("max_video_post_duration_sec", 0) < reviewed_creator["duration"]:
+                raise ValueError("TikTok 계정에서 허용하는 영상 길이를 초과했습니다.")
+            for feature in ("comment", "duet", "stitch"):
+                if creator.get(feature + "_disabled") and feature in reviewed_creator["enabled"]:
+                    raise ValueError("TikTok 계정의 상호작용 설정이 바뀌었습니다. 다시 검토하세요.")
         privacy_options = {str(value) for value in creator.get("privacy_level_options", [])}
         if privacy_level not in privacy_options:
             raise ValueError("선택한 TikTok 공개 범위가 현재 계정에서 허용되지 않습니다.")
@@ -351,6 +361,8 @@ class TikTokClient:
         upload_url = str(data.get("upload_url") or "").strip()
         if not publish_id or not upload_url:
             raise TikTokAPIError("TikTok 업로드 ID 또는 전송 주소가 응답에 없습니다.")
+        if on_initialized:
+            on_initialized(publish_id)
         self._upload_file(path, upload_url)
 
         for attempt in range(poll_attempts):
@@ -365,13 +377,14 @@ class TikTokClient:
                 raise TikTokAPIError("TikTok 게시 상태 응답을 해석할 수 없습니다.")
             status = str(status_data.get("status") or "").upper()
             if status == "PUBLISH_COMPLETE":
-                post_ids = status_data.get("publicaly_available_post_id")
+                post_ids = status_data.get("publicly_available_post_id") or status_data.get("publicaly_available_post_id")
                 post_id = str(post_ids[0]) if isinstance(post_ids, list) and post_ids else ""
                 return TikTokPublishResult(publish_id=publish_id, post_id=post_id)
             if status == "FAILED":
-                raise TikTokPublishRejectedError("TikTok 게시가 실패했습니다. 영상 형식과 실패 사유를 확인하세요.")
+                raise TikTokPublishRejectedError("TikTok 게시가 실패했습니다. 영상 형식과 실패 사유를 확인하세요.",
+                                                 code=str(status_data.get("fail_reason") or ""))
             if status not in {"PROCESSING_UPLOAD", "PROCESSING_DOWNLOAD"}:
                 raise TikTokAPIError("TikTok 게시 상태를 확인할 수 없습니다.")
             if attempt < poll_attempts - 1:
                 self.sleep(poll_interval_seconds)
-        raise TikTokAPIError("TikTok 게시 결과 확인 시간이 초과되었습니다.")
+        raise TikTokAPIError("TikTok 게시 결과 확인 시간이 초과되었습니다.", code="processing")

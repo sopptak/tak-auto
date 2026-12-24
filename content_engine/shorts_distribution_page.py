@@ -4,13 +4,14 @@ from urllib.parse import quote
 
 from scripts.review_and_send_short import MAX_COMMON_CAPTION, MAX_THREADS_CAPTION, MODES
 from .operator_policies import POLICY_LINKS
-from .shorts_distribution import PUBLIC_MODES, PUBLIC_PLATFORMS
+from .shorts_distribution import PUBLIC_MODES, PUBLIC_PLATFORMS, TIKTOK_FEATURES, TIKTOK_PRIVACY
 
-LABELS = {"youtube": "YouTube", "threads": "Threads", "instagram": "Instagram"}
+LABELS = {"youtube": "YouTube", "threads": "Threads", "instagram": "Instagram", "tiktok": "TikTok"}
 RESULT_LABELS = {
     "sent": "전송 완료", "already_sent": "기존 결과", "already_public": "기존 영상 공개 확인",
     "check_youtube_visibility": "YouTube 공개 상태 확인 필요", "check_provider": "플랫폼 결과 미확정",
     "processing": "플랫폼에서 처리 중", "failed": "전송 실패",
+    "manual": "기존 수동 게시 기록 · 중복 전송 차단", "posted": "게시 완료",
 }
 
 
@@ -154,12 +155,18 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
                  for asset in assets)
     checks = []
     for key, label in LABELS.items():
+        if key == "tiktok":
+            if configs.get(key, {}).get("direct"):
+                checks.append('<label><input type="checkbox" name="target" value="tiktok"> TikTok 직접 게시</label>')
+            else:
+                checks.append('<a href="/connections/oauth/tiktok-direct">TikTok 직접 게시 권한 연결</a>')
+            continue
         if key in configs:
             checks.append(f'<label><input type="checkbox" name="target" value="{key}" checked> {label}</label>')
         else:
             checks.append(f'<label><input type="checkbox" disabled> {label} · 연결 필요</label>')
     notice = f'<p role="alert">{escape(message)}</p>' if message else ""
-    disabled = "" if any(key in configs for key in LABELS) else " disabled"
+    disabled = "" if any(key in configs for key in PUBLIC_PLATFORMS) or configs.get("tiktok", {}).get("direct") else " disabled"
     daily = (f'<details><summary>기존 1분뉴스 검토</summary>{_daily_news_card(daily_news, configs, csrf)}</details>'
              if daily_news else "")
     return f'''{notice}<form action="/shorts-distribution/review" method="post">
@@ -171,10 +178,30 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
 <label>제목 <input name="title" required maxlength="100"></label>
 <label>소개글과 해시태그 <textarea name="caption" maxlength="{MAX_COMMON_CAPTION}" rows="4" aria-describedby="shorts-caption-help"></textarea></label>
 <small id="shorts-caption-help">Threads는 {MAX_THREADS_CAPTION}자까지입니다. 더 긴 글은 검토 화면에서 Threads용으로 줄인 내용을 보여드립니다.</small>
-<fieldset><legend>공개 게시할 채널</legend>{"".join(checks)}</fieldset>
+<fieldset><legend>게시할 채널</legend>{"".join(checks)}</fieldset>
 <details><summary>썸네일 추가 (선택)</summary>{_cover_input()}</details>
 <p role="alert"></p><button type="submit" name="mode" value="public_selected"{disabled}>게시 전 검토</button>
-<p>다음 화면에서 영상과 채널을 확인한 뒤 게시를 승인합니다.</p></form>{daily}'''
+<p>다음 화면에서 영상과 채널을 확인한 뒤 게시를 승인합니다.</p>
+<details><summary>이미 TikTok에 올린 영상 기록</summary>
+<label>게시물 주소 <input type="url" name="manual_url" placeholder="https://www.tiktok.com/@계정/video/영상번호"></label>
+<button type="submit" name="mode" value="tiktok_record">기존 영상 기록 검토</button>
+<small>현재 선택한 MP4와 기존 게시물을 연결해 중복 전송을 막습니다.</small></details></form>{daily}'''
+
+
+def _tiktok_controls(settings):
+    options = "".join(f'<option value="{key}">{TIKTOK_PRIVACY[key]}</option>' for key in settings["privacy"])
+    features = "".join(f'<label><input type="checkbox" name="tiktok_feature" value="{key}"> {TIKTOK_FEATURES[key]}</label>'
+                       for key in settings["features"])
+    return f'''<fieldset><legend>TikTok · {escape(settings["nickname"])} (@{escape(settings["username"])})</legend>
+<label>공개 범위 <select name="tiktok_privacy" required><option value="">직접 선택하세요</option>{options}</select></label>
+{features}
+<label><input type="checkbox" name="tiktok_ai" value="yes"> AI 생성 콘텐츠 표시</label>
+<label>홍보 콘텐츠 여부 <select name="tiktok_commercial" required>
+<option value="">선택하세요</option><option value="no">홍보 콘텐츠 아님</option>
+<option value="yes" disabled>홍보 콘텐츠는 TikTok 앱에서 게시하세요</option></select></label>
+<label><input type="checkbox" name="tiktok_music" value="yes" required>
+게시 시 TikTok <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noopener">음악 사용 확인</a>에 동의합니다.</label>
+<small>게시 후 TikTok에서 처리하는 데 시간이 걸릴 수 있습니다.</small></fieldset>'''
 
 
 def confirmation(draft, ticket, csrf):
@@ -183,10 +210,18 @@ def confirmation(draft, ticket, csrf):
     if draft.get("mode") == "daily_public":
         modes["youtube"] = "검토 영상 공개 업로드"
     label = "일괄 공개 게시 승인" if public else "선택한 플랫폼 승인 및 전송"
+    controls = ""
+    if draft.get("tiktok_direct"):
+        modes["tiktok"] = "직접 게시 · 선택한 공개 범위 적용"
+        controls = _tiktok_controls(draft["tiktok_direct"])
+        label = "선택한 채널 게시 승인"
     items = "".join(f'<li><b>{LABELS[key]}</b> · {escape(account["name"])}'
                     f'<small>{escape(modes[key])}</small></li>'
                     for key, account in draft["accounts"].items())
     url = f'/shorts-distribution/media/{quote(draft["asset_id"], safe="")}'
+    if draft.get("manual_url"):
+        label = "기존 TikTok 영상 기록 저장"
+        controls = f'<p>기존 영상 <a href="{escape(draft["manual_url"])}" target="_blank" rel="noopener">TikTok에서 확인</a></p>'
     cover = ""
     if draft.get("cover_id"):
         cover_url = f'/shorts-distribution/cover/{quote(draft["asset_id"], safe="")}/{quote(draft["cover_id"], safe="")}.jpg'
@@ -210,8 +245,9 @@ def confirmation(draft, ticket, csrf):
 <form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
+{controls}
 <label><input type="checkbox" name="confirm" value="yes" required>
-영상과 대상 계정, 공개 범위를 확인했으며 표시된 작업을 승인합니다.</label>
+{"두 영상이 같은 것을 확인했습니다." if draft.get("manual_url") else "영상과 대상 계정, 공개 범위를 확인했으며 표시된 작업을 승인합니다."}</label>
 <button type="submit">{label}</button> <a href="/shorts-distribution">다시 선택</a>
 <p data-approval-status role="status"></p></form>'''
 
@@ -260,5 +296,12 @@ Instagram 릴스 목록에 이 영상이 없는 것을 확인했고, Instagram�
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
 <button type="submit" name="mode" value="retry_youtube_cover">YouTube 썸네일만 다시 적용</button>
 <p data-approval-status role="status"></p></form>'''
-    return (f'<section><h2 tabindex="-1">게시 결과</h2><ul>{items}</ul>{studio}{retry}</section>'
+    tiktok = results.get("tiktok") or {}
+    status = ""
+    if ticket and tiktok.get("direct") and tiktok.get("id") and tiktok["state"] in {"processing", "check_provider"}:
+        status = f'''<form action="/shorts-distribution/approve" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
+<button type="submit" name="mode" value="check_tiktok_direct">TikTok 게시 상태 확인</button></form>'''
+    return (f'<section><h2 tabindex="-1">게시 결과</h2><ul>{items}</ul>{studio}{retry}{status}</section>'
             '<a href="/shorts-distribution">다른 영상 검토</a>')

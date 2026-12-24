@@ -263,6 +263,66 @@ class DistributionWebTests(TestCase):
             client.return_value.send_video_draft.assert_not_called()
         store.claim_upload.assert_not_called()
 
+    def test_direct_tiktok_review_requires_scope_privacy_and_consent_then_posts_once(self):
+        from content_engine.tiktok_publisher import TikTokPublishResult
+        self.targets.update(review_targets({"tiktok": {"account_id": "tt", "granted_scopes": "video.publish"}}))
+        creator = {"creator_username": "creator", "creator_nickname": "닉네임",
+                   "max_video_post_duration_sec": 90, "privacy_level_options": ["SELF_ONLY", "PUBLIC_TO_EVERYONE"],
+                   "duet_disabled": True}
+        store = Mock()
+        store.read_upload.return_value = None
+        store.claim_upload.side_effect = [None, {"video_id": "post-id"}]
+        with patch.dict("os.environ", {"TAK_AUTO_TIKTOK_AUDITED": "false"}), \
+                patch("mutagen.mp4.MP4", return_value=SimpleNamespace(info=SimpleNamespace(length=73))), \
+                patch("content_engine.shorts_distribution.linked", return_value={"access_token": "token"}), \
+                patch("scripts.review_and_send_short.linked", return_value={"access_token": "token"}), \
+                patch("content_engine.tiktok_publisher.TikTokClient.creator_info", return_value=creator), \
+                patch("content_engine.tiktok_publisher.TikTokClient.publish_video") as post, \
+                patch.object(web, "_youtube_channel_vault", return_value=SimpleNamespace(store=store)):
+            review = self.handler(asset="test-asset", title="제목", target=["tiktok"], mode="public_selected")
+            review._handle_shorts_distribution(approve=False)
+            html = review._shorts_distribution_response.call_args.args[0]
+            self.assertIn("나만 보기", html)
+            self.assertNotIn("전체 공개", html)
+            self.assertNotIn("듀엣", html)
+            self.assertNotIn("YouTube", html)
+            ticket = html.split('name="ticket" value="')[1].split('"')[0]
+            form = dict(ticket=ticket, confirm="yes", tiktok_music="yes", tiktok_commercial="no")
+            for privacy in ("", "PUBLIC_TO_EVERYONE"):
+                handler = self.handler(**form, tiktok_privacy=privacy)
+                handler._handle_shorts_distribution(approve=True)
+                self.assertEqual(handler._shorts_distribution_selection.call_args.args[1], 400)
+            post.assert_not_called()
+            def publish(**kwargs):
+                kwargs["on_initialized"]("request-id")
+                return TikTokPublishResult("request-id", "post-id")
+            post.side_effect = publish
+            for _ in range(2):
+                handler = self.handler(**form, tiktok_privacy="SELF_ONLY")
+                handler._handle_shorts_distribution(approve=True)
+                self.assertIn("post-id", handler._shorts_distribution_response.call_args.args[0])
+            post.assert_called_once()
+            self.assertTrue(post.call_args.kwargs["disable_duet"])
+            store.record_tiktok_direct_request.assert_called_once()
+
+    def test_manual_tiktok_record_never_sends_to_any_platform(self):
+        from content_engine.shorts_distribution import manual_tiktok_key
+        from scripts.review_and_send_short import digest
+        url = "https://www.tiktok.com/@example/video/1234567890123456789"
+        review = self.handler(asset="test-asset", title="제목", target=["youtube", "threads"],
+                              mode="tiktok_record", manual_url=url)
+        review._handle_shorts_distribution(approve=False)
+        html = review._shorts_distribution_response.call_args.args[0]
+        ticket = html.split('name="ticket" value="')[1].split('"')[0]
+        store = Mock()
+        with patch.object(web, "_youtube_channel_vault", return_value=SimpleNamespace(store=store)), \
+                patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler = self.handler(ticket=ticket, confirm="yes")
+            handler._handle_shorts_distribution(approve=True)
+            send.assert_not_called()
+            store.record_manual_tiktok.assert_called_once_with(manual_tiktok_key(digest(self.asset.path)), url.split("/")[-1])
+            self.assertIn("중복 전송 차단", handler._shorts_distribution_response.call_args.args[0])
+
     def test_legacy_tiktok_approval_ticket_cannot_send(self):
         _, ticket = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", web._LOCAL_CSRF_TOKEN.encode())
         handler = self.handler(ticket=ticket, confirm="yes")
@@ -497,8 +557,8 @@ class DistributionWebTests(TestCase):
         self.assertIn('id="blog-workspace"', html)
         self.assertIn('id="shorts-workspace"', html)
         self.assertIn("쇼츠 올리기", html)
-        self.assertNotIn("TikTok", html)
-        self.assertNotIn("tiktok", html)
+        self.assertIn("TikTok 직접 게시 권한 연결", html)
+        self.assertNotIn('name="target" value="tiktok"', html)
         self.assertIn('action="/perplexity/import"', html)
         review = html.split('action="/shorts-distribution/review"', 1)[1].split("</form>", 1)[0]
         self.assertEqual(review.count('name="_tak_csrf"'), 1)

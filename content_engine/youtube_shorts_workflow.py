@@ -145,6 +145,27 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
             )
 
 
+    def record_tiktok_direct_request(self, key: str, request_id: str):
+        with self._connection() as connection:
+            row = connection.execute(
+                """update tak_auto_private.youtube_shorts_state
+                   set payload = payload || jsonb_build_object('request_id', %s::text), updated_at = now()
+                   where key = %s and payload->>'status' = 'uploading' and not (payload ? 'request_id')
+                   returning key""", (request_id, self._upload_db_key(key)),
+            ).fetchone()
+            if not row:
+                raise ValueError("TikTok 접수 기록을 저장할 수 없습니다.")
+
+    def record_manual_tiktok(self, key: str, video_id: str):
+        with self._connection() as connection:
+            row = connection.execute(
+                """insert into tak_auto_private.youtube_shorts_state (key, payload)
+                   values (%s, jsonb_build_object('status', 'manual', 'video_id', %s::text))
+                   on conflict (key) do nothing returning key""", (self._upload_db_key(key), video_id),
+            ).fetchone()
+        if not row and self.read_upload(key).get("video_id") != video_id:
+            raise ValueError("이 영상에 다른 TikTok 게시 기록이 있습니다.")
+
     def record_upload_request(self, key: str, request_id: str, encrypted_url: str, lease_id: str):
         with self._connection() as connection:
             connection.execute(

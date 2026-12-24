@@ -451,7 +451,8 @@ class SocialOAuthClient:
             raise SocialOAuthError("갱신된 TikTok 계정이 기존 연결과 다릅니다.")
         return self._token_fields(payload)
 
-    def authorization_url(self, platform: str, redirect_uri: str, state: str, verifier: str = "") -> str:
+    def authorization_url(self, platform: str, redirect_uri: str, state: str, verifier: str = "",
+                          *, tiktok_direct=False) -> str:
         provider = PROVIDERS.get(platform)
         if not provider:
             raise SocialOAuthError("지원하지 않는 SNS입니다.")
@@ -476,7 +477,9 @@ class SocialOAuthClient:
             scopes = provider.scopes
             if platform == "youtube_shorts" and self.environ.get("TAK_AUTO_YOUTUBE_VISIBILITY_EDIT") == "true":
                 scopes = (*scopes, "https://www.googleapis.com/auth/youtube.force-ssl")
-            if platform == "tiktok" and os.getenv("TAK_AUTO_TIKTOK_DRAFT_OAUTH") == "true":
+            if platform == "tiktok" and tiktok_direct:
+                scopes = ("user.info.basic", "video.publish")
+            elif platform == "tiktok" and os.getenv("TAK_AUTO_TIKTOK_DRAFT_OAUTH") == "true":
                 scopes = ("user.info.basic", "video.upload")
             params["scope"] = delimiter.join(scopes)
         if platform == "youtube_shorts":

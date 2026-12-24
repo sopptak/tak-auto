@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import os
+import re
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -30,6 +31,9 @@ SCOPES = {
 }
 PUBLIC_PLATFORMS = ("youtube", "threads", "instagram")
 PUBLIC_MODES = frozenset({"public", "daily_public", "public_selected"})
+TIKTOK_PRIVACY = {"SELF_ONLY": "나만 보기", "PUBLIC_TO_EVERYONE": "전체 공개",
+                  "MUTUAL_FOLLOW_FRIENDS": "맞팔 친구", "FOLLOWER_OF_CREATOR": "팔로워"}
+TIKTOK_FEATURES = {"comment": "댓글", "duet": "듀엣", "stitch": "이어붙이기"}
 
 
 def review_targets(connections):
@@ -37,26 +41,100 @@ def review_targets(connections):
     for platform, provider in PROVIDERS.items():
         row = connections.get(provider) or {}
         scopes = set(str(row.get("granted_scopes", "")).replace(",", " ").split())
-        if row.get("account_id") and SCOPES[platform] <= scopes:
+        direct = platform == "tiktok" and "video.publish" in scopes
+        if row.get("account_id") and (SCOPES[platform] <= scopes or direct):
             targets[platform] = {
                 "id": str(row["account_id"]),
                 "name": str(row.get("account_name") or row["account_id"]),
                 "connected_at": str(row.get("connected_at") or ""),
             }
+            if direct:
+                targets[platform]["direct"] = True
     return targets
 
 
-def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id="", cover_id=""):
+def tiktok_review(asset, account, *, data_dir):
+    from mutagen.mp4 import MP4
+    from mutagen import MutagenError
+
+    if not account.get("direct"):
+        raise ValueError("TikTok 직접 게시 권한으로 다시 연결하세요.")
+    row = linked("tiktok", "video.publish", account["id"], data_dir=data_dir)
+    creator = TikTokClient(access_token=row["access_token"], open_id=account["id"]).creator_info()
+    try:
+        duration = MP4(asset.path).info.length
+    except (MutagenError, OSError, ValueError):
+        raise ValueError("TikTok 게시용 MP4의 재생 시간을 확인하세요.") from None
+    if not 0 < duration <= creator.get("max_video_post_duration_sec", 0):
+        raise ValueError("TikTok 계정의 허용 영상 길이를 확인하세요.")
+    username = str(creator.get("creator_username") or "")
+    if not re.fullmatch(r"[\w.]+", username):
+        raise ValueError("TikTok 계정 이름을 확인할 수 없습니다.")
+    options = [key for key in TIKTOK_PRIVACY if key in creator["privacy_level_options"]]
+    if os.getenv("TAK_AUTO_TIKTOK_AUDITED") != "true":
+        options = [key for key in options if key == "SELF_ONLY"]
+    if not options:
+        raise ValueError("이 계정에서 허용된 TikTok 공개 범위가 없습니다.")
+    return {"username": username, "nickname": str(creator.get("creator_nickname") or username),
+            "duration": duration, "privacy": options,
+            "features": [key for key in TIKTOK_FEATURES if not creator.get(key + "_disabled")]}
+
+
+def approve_tiktok(draft, form):
+    settings = draft.get("tiktok_direct")
+    if not settings or draft["mode"] != "public_selected" or not draft["accounts"]["tiktok"].get("direct"):
+        raise ValueError("TikTok 직접 게시 권한으로 다시 검토하세요.")
+    privacy = form.get("tiktok_privacy", [])
+    enabled = form.get("tiktok_feature", [])
+    if len(privacy) != 1 or privacy[0] not in settings["privacy"] or not set(enabled) <= set(settings["features"]):
+        raise ValueError("TikTok 공개 범위와 상호작용 설정을 확인하세요.")
+    if form.get("tiktok_music") != ["yes"] or form.get("tiktok_commercial") != ["no"]:
+        raise ValueError("TikTok 음악 사용 동의와 홍보 여부를 확인하세요.")
+    settings.update(privacy_level=privacy[0], enabled=enabled, is_aigc=form.get("tiktok_ai") == ["yes"])
+
+
+def manual_tiktok_key(sha):
+    return "tiktok-manual:" + sha
+
+
+def check_tiktok_direct(draft, store, *, data_dir):
+    if not draft.get("tiktok_direct"):
+        raise ValueError("TikTok 직접 게시 기록이 없습니다.")
+    key = _upload_key(draft, "tiktok")
+    previous = store.read_upload(key) or {}
+    if previous.get("video_id"):
+        return {"state": "already_sent", "id": previous["video_id"]}
+    request_id = previous.get("request_id")
+    if not request_id:
+        raise ValueError("TikTok 접수 ID가 없습니다.")
+    account = draft["targets"]["tiktok"]
+    row = linked("tiktok", "video.publish", account, data_dir=data_dir)
+    result = TikTokClient(access_token=row["access_token"], open_id=account).get_draft_status(request_id)
+    state = {"PUBLISH_COMPLETE": "posted", "FAILED": "failed",
+             "PROCESSING_DOWNLOAD": "processing", "PROCESSING_UPLOAD": "processing"}.get(result.status, "check_provider")
+    if state == "posted":
+        store.complete_upload(key, request_id)
+    return {"state": state, "id": request_id, "reason": result.reason, "direct": True}
+
+
+def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id="",
+                   cover_id="", direct=None, manual_url=""):
     if mode in {"public", "daily_public"}:
         include_tiktok = mode == "public" and "tiktok" in selected
         selected = [*PUBLIC_PLATFORMS, *(("tiktok",) if include_tiktok else ())]
         if any(key not in configs for key in selected):
             raise ValueError("일괄 배포에 필요한 연결 계정과 전송 권한을 확인하세요.")
+    elif mode == "tiktok_record":
+        if not re.fullmatch(r"https://www\.tiktok\.com/@[\w.]+/video/\d{15,22}/?", manual_url):
+            raise ValueError("TikTok 영상의 전체 주소를 입력하세요.")
+        selected = []
     elif mode not in {"selected", "public_selected"}:
         raise ValueError("지원하지 않는 배포 방식입니다.")
-    if mode == "public_selected" and any(key not in PUBLIC_PLATFORMS for key in selected):
+    if mode == "public_selected" and any(key not in PUBLIC_PLATFORMS for key in selected if key != "tiktok"):
         raise ValueError("연결된 게시 채널을 선택하세요.")
-    if not selected or len(selected) != len(set(selected)) or any(key not in configs for key in selected):
+    if mode == "public_selected" and "tiktok" in selected and not direct:
+        raise ValueError("TikTok 직접 게시 권한으로 다시 연결하세요.")
+    if (not selected and mode != "tiktok_record") or len(selected) != len(set(selected)) or any(key not in configs for key in selected):
         raise ValueError("연결과 권한이 확인된 계정을 선택하세요.")
     if replacement_id and (mode != "selected" or selected != ["tiktok"]):
         raise ValueError("새 접수는 TikTok 초안 한 건만 검토할 수 있습니다.")
@@ -76,6 +154,10 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
     draft.pop("video")
     draft["accounts"] = approved
     draft["mode"] = mode
+    if mode == "tiktok_record":
+        draft["manual_url"] = manual_url.rstrip("/")
+    if direct and "tiktok" in approved:
+        draft["tiktok_direct"] = direct
     if cover_id:
         draft["cover_id"] = cover_id
     if replacement_id:
@@ -274,6 +356,11 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
 
     def send(platform, call):
         key = _upload_key(draft, platform)
+        direct = platform == "tiktok" and draft.get("tiktok_direct")
+        if direct:
+            manual = store.read_upload(manual_tiktok_key(draft["sha256"]))
+            if manual:
+                return {"state": "manual", "id": manual["video_id"]}
         if platform == "tiktok" and draft.get("tiktok_replacement_id") and store.read_upload(key) is None:
             _verify_tiktok_replacement(draft, store, data_dir=data_dir)
         container_id = ""
@@ -303,6 +390,8 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                         "id": saved_id or previous.get("request_id")}
             if previous.get("tiktok_error"):
                 existing["reason"] = previous["tiktok_error"]
+            if direct and not saved_id and previous.get("request_id"):
+                existing["direct"] = True
             if platform == "instagram" and not saved_id:
                 existing["resume"] = bool(previous.get("instagram_container"))
                 existing.update(stage=previous.get("instagram_stage", ""), reason=previous.get("instagram_code", ""),
@@ -311,6 +400,15 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                 existing["cover"] = "existing"
             return existing
         try:
+            if direct:
+                def record_direct(request_id):
+                    nonlocal tiktok_request_id
+                    tiktok_request_id = request_id
+                    store.record_tiktok_direct_request(key, request_id)
+
+                result = call(on_initialized=record_direct)
+                store.complete_upload(key, result.post_id or result.publish_id)
+                return {"state": "posted", "id": result.post_id or result.publish_id}
             if platform == "instagram":
                 remote_id = call(container_id=container_id,
                                  on_container=lambda value: store.record_instagram_container(key, value))
@@ -329,11 +427,13 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
             failed = platform == "tiktok" and isinstance(error, TikTokPublishRejectedError)
             if platform == "tiktok" and (error.code or failed):
                 store.record_upload_failure(key, error.code, confirmed=failed)
-            return {"state": "failed" if failed else "check_provider", "id": tiktok_request_id,
+            state = "failed" if failed else "processing" if error.code == "processing" else "check_provider"
+            return {"state": state, "id": tiktok_request_id, "direct": bool(direct),
                     "reason": error.code}
         except (ValueError, OSError, RuntimeError):
             # The remote may have accepted this request. Keep the claim across restarts.
             return {"state": "check_provider",
+                    "direct": bool(direct),
                     "id": tiktok_request_id if platform == "tiktok" else None}
         else:
             result = unpack_result(remote_id)
@@ -341,7 +441,7 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
             return {"state": "inbox_draft" if platform == "tiktok" else "sent",
                     **result, "mode": MODES[platform]}
         finally:
-            if platform == "tiktok" and tiktok_request_id:
+            if platform == "tiktok" and tiktok_request_id and not direct:
                 store.release_tiktok_transfer(key, tiktok_lease)
 
     if public:

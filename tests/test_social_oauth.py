@@ -44,6 +44,11 @@ class SocialOAuthTests(unittest.TestCase):
                 self.assertTrue(status["ready"], status)
                 self.assertEqual(status["redirect_uri"], callback_uri(platform, self.environ))
 
+    def test_tiktok_direct_scope_excludes_drafts_and_analytics(self):
+        client = SocialOAuthClient(environ=self.environ)
+        url = client.authorization_url("tiktok", callback_uri("tiktok", self.environ), "state", tiktok_direct=True)
+        self.assertEqual(parse_qs(urlsplit(url).query)["scope"], ["user.info.basic,video.publish"])
+
     def test_oauth_setup_requires_client_credentials_https_callback_and_encryption_key(self):
         status = setup_status("tiktok", {})
         self.assertFalse(status["ready"])

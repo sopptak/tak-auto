@@ -151,9 +151,20 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
 
             calls["instagram"] = send_instagram
     if "tiktok" in targets:
-        row = linked("tiktok", "video.upload", targets["tiktok"], data_dir=data_dir)
+        direct = manifest.get("tiktok_direct")
+        row = linked("tiktok", "video.publish" if direct else "video.upload", targets["tiktok"], data_dir=data_dir)
         tiktok = TikTokClient(access_token=row["access_token"], open_id=targets["tiktok"])
-        calls["tiktok"] = lambda: tiktok.send_video_draft(clip, on_initialized=tiktok_initialized)
+        if direct:
+            if not approved_web_review or not direct.get("privacy_level"):
+                raise ValueError("TikTok 직접 게시에는 대시보드 승인이 필요합니다.")
+            calls["tiktok"] = lambda on_initialized: tiktok.publish_video(
+                video_path=clip, title=caption or manifest["title"], privacy_level=direct["privacy_level"],
+                disable_comment="comment" not in direct["enabled"], disable_duet="duet" not in direct["enabled"],
+                disable_stitch="stitch" not in direct["enabled"], is_aigc=direct["is_aigc"],
+                reviewed_creator=direct, on_initialized=on_initialized,
+            )
+        else:
+            calls["tiktok"] = lambda: tiktok.send_video_draft(clip, on_initialized=tiktok_initialized)
     if "youtube" in targets:
         youtube, shared = upload_client()
         account = youtube.get_channel_profile()

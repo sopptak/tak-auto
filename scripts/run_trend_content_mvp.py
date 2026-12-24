@@ -3314,7 +3314,10 @@ def create_handler():
                 remaining -= len(chunk)
 
         def _start_oauth(self, platform: str):
-            if platform == "tiktok" or platform not in PROVIDERS:
+            direct = platform == "tiktok-direct"
+            if direct:
+                platform = "tiktok"
+            if (platform == "tiktok" and not direct) or platform not in PROVIDERS:
                 self._respond("지원하지 않는 SNS입니다.", 404, "text/plain; charset=utf-8")
                 return
             try:
@@ -3330,7 +3333,7 @@ def create_handler():
                 redirect = callback_uri(platform)
                 verifier = secrets.token_urlsafe(64)[:96] if platform == "youtube_shorts" else ""
                 state, _ = OAUTH_FLOW_REGISTRY.create(platform, redirect, verifier=verifier)
-                url = SocialOAuthClient().authorization_url(platform, redirect, state, verifier)
+                url = SocialOAuthClient().authorization_url(platform, redirect, state, verifier, tiktok_direct=direct)
                 secure = _oauth_cookie_is_secure(platform)
                 self._redirect(url, cookie=_oauth_cookie(f"tak_oauth_{platform}", state, secure=secure))
             except (SocialOAuthError, DocumentStoreError) as error:
@@ -3340,10 +3343,10 @@ def create_handler():
                     self._respond(_page(_read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1], str(error)), 400)
 
         def _finish_oauth(self, platform: str):
-            if platform == "tiktok":
+            if platform == "tiktok" and not _cookie_value(self.headers.get("Cookie", ""), "tak_oauth_tiktok"):
                 self._respond("지원하지 않는 SNS입니다.", 404, "text/plain; charset=utf-8")
                 return
-            if platform == "youtube_shorts" and not self._require_auth():
+            if platform in {"youtube_shorts", "tiktok"} and not self._require_auth():
                 return
             cookie_platform = platform if platform in PROVIDERS else "invalid"
             cookie_name = f"tak_oauth_{cookie_platform}"
@@ -3373,6 +3376,12 @@ def create_handler():
                     self._respond(facebook_page_selection_page(selection_id, choices), cookie=[clear_cookie, select_cookie])
                     return
                 vault = _youtube_channel_vault() if platform == "youtube_shorts" else _oauth_vault()
+                if platform == "tiktok":
+                    if "video.publish" not in str(result["scopes"]).replace(",", " ").split():
+                        raise SocialOAuthError("TikTok 직접 게시 권한을 승인해 주세요.")
+                    previous = vault.get("tiktok")
+                    if previous and previous["account_id"] != result["profile"]["account_id"]:
+                        raise SocialOAuthError("기존 TikTok 계정과 다른 계정입니다.")
                 vault.save(platform, result["tokens"], result["profile"], scopes=str(result.get("scopes", "")))
                 destination = "/youtube-shorts" if platform == "youtube_shorts" else "/?connected=" + platform
                 self._redirect(destination, cookie=clear_cookie)
@@ -3639,7 +3648,7 @@ def create_handler():
             if youtube and youtube.get("refresh_token"):
                 connections["youtube_shorts"] = youtube
             targets = review_targets(connections)
-            return {key: targets[key] for key in PUBLIC_PLATFORMS if key in targets}
+            return {key: row for key, row in targets.items() if key in PUBLIC_PLATFORMS or row.get("direct")}
 
         def _shorts_distribution_response(self, body, *, status=200):
             from content_engine.shorts_distribution_page import page
@@ -3701,7 +3710,10 @@ def create_handler():
 
         def _handle_shorts_distribution(self, approve):
             from shutil import copyfile
-            from content_engine.shorts_distribution import dispatch_review, open_review, prepare_review, retry_youtube_cover
+            from content_engine.shorts_distribution import (
+                approve_tiktok, check_tiktok_direct, dispatch_review, manual_tiktok_key, open_review, prepare_review,
+                retry_youtube_cover, tiktok_review,
+            )
             from content_engine.shorts_distribution_page import confirmation, receipt
             from scripts.review_and_send_short import digest
 
@@ -3759,21 +3771,34 @@ def create_handler():
                         )
                         self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                         return
-                    if mode not in {"selected", "public", "public_selected"} or "tiktok" in form.get("target", []):
+                    selected = form.get("target", [])
+                    if mode not in {"selected", "public", "public_selected", "tiktok_record"} or (
+                            "tiktok" in selected and mode not in {"public_selected", "tiktok_record"}):
                         raise ValueError("현재 쇼츠 게시 화면에서 지원하는 채널을 선택하세요.")
                     asset = _media_asset_store().get_asset(field("asset"))
+                    direct = None
+                    if mode == "public_selected" and "tiktok" in selected:
+                        if _youtube_channel_vault().store.read_upload(manual_tiktok_key(digest(asset.path))):
+                            raise ValueError("이미 TikTok에 등록된 영상입니다. TikTok을 선택 해제하세요.")
+                        direct = tiktok_review(asset, configs.get("tiktok", {}), data_dir=DATA_DIR)
                     draft, ticket = prepare_review(
-                        asset, form.get("target", []), configs, field("title").strip(),
+                        asset, selected, configs, field("title").strip(),
                         field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=mode, cover_id=verified_cover(asset),
+                        direct=direct, manual_url=field("manual_url").strip(),
                     )
                     self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                     return
                 cover_retry = field("mode") == "retry_youtube_cover"
-                if not cover_retry and form.get("confirm") != ["yes"]:
+                status_only = field("mode") == "check_tiktok_direct"
+                if not cover_retry and not status_only and form.get("confirm") != ["yes"]:
                     raise ValueError("계정과 공개 범위를 확인하고 승인 체크박스를 선택하세요.")
                 draft = open_review(field("ticket"), _LOCAL_CSRF_TOKEN.encode(), configs)
+                if status_only:
+                    result = check_tiktok_direct(draft, _youtube_channel_vault().store, data_dir=DATA_DIR)
+                    self._shorts_distribution_response(receipt({"tiktok": result}, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
+                    return
                 if "tiktok" in draft["targets"]:
-                    raise ValueError("현재 쇼츠 게시 화면에서 지원하는 채널을 선택하세요.")
+                    approve_tiktok(draft, form)
                 if cover_retry:
                     results = retry_youtube_cover(draft, _media_asset_store(), _youtube_channel_vault().store)
                     self._shorts_distribution_response(receipt(results, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
@@ -3786,8 +3811,14 @@ def create_handler():
                     copyfile(asset.path, clip)
                     if digest(clip) != draft["sha256"]:
                         raise ValueError("검토 이후 영상이 변경됐습니다. 다시 검토하세요.")
-                    results = dispatch_review(draft, clip, _youtube_channel_vault().store, data_dir=DATA_DIR,
-                                              instagram_retry=field("mode") == "retry_instagram")
+                    store = _youtube_channel_vault().store
+                    if draft.get("mode") == "tiktok_record":
+                        video_id = draft["manual_url"].rsplit("/", 1)[-1]
+                        store.record_manual_tiktok(manual_tiktok_key(draft["sha256"]), video_id)
+                        results = {"tiktok": {"state": "manual", "id": video_id}}
+                    else:
+                        results = dispatch_review(draft, clip, store, data_dir=DATA_DIR,
+                                                  instagram_retry=field("mode") == "retry_instagram")
                 self._shorts_distribution_response(receipt(results, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
             except (MediaAssetError, ValueError) as error:
                 self._shorts_distribution_selection(str(error), 400)
