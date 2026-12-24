@@ -155,8 +155,8 @@ class SocialOAuthRouteTests(unittest.TestCase):
                 "TAK_WEB_PASSWORD": "private-test-password",
                 "TAK_AUTO_PUBLIC_URL": "https://tak-auto-trend-factory.onrender.com",
                 "TAK_AUTO_OAUTH_ENCRYPTION_KEY": key,
-                "TIKTOK_CLIENT_KEY": "test-client-key",
-                "TIKTOK_CLIENT_SECRET": "test-client-secret",
+                "THREADS_APP_ID": "test-client-key",
+                "THREADS_APP_SECRET": "test-client-secret",
             }
             auth = "Basic " + base64.b64encode(b"operator:private-test-password").decode("ascii")
             server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.create_handler())
@@ -164,19 +164,25 @@ class SocialOAuthRouteTests(unittest.TestCase):
             worker.start()
             try:
                 with patch.dict(os.environ, environment, clear=False), patch.object(app, "OAUTH_TOKENS_PATH", token_path), \
-                     patch.object(app.SocialOAuthClient, "authorization_url", return_value="https://www.tiktok.com/authorize?test=1"), \
+                     patch.object(app.SocialOAuthClient, "authorization_url", return_value="https://threads.net/oauth/authorize?test=1"), \
                      patch.object(app.SocialOAuthClient, "complete", return_value={
                          "tokens": {"access_token": "test-access-token", "refresh_token": "test-refresh-token", "expires_in": 3600},
-                         "profile": {"account_id": "tiktok-id", "account_name": "takcreator"},
-                         "scopes": "user.info.basic",
+                         "profile": {"account_id": "threads-id", "account_name": "takcreator"},
+                         "scopes": "threads_basic",
                      }) as complete:
                     connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
-                    connection.request("GET", "/connections/oauth/tiktok", headers={
+                    for path in ("/connections/oauth/tiktok", "/connections/oauth/callback/tiktok?code=old"):
+                        connection.request("GET", path, headers={"Authorization": auth})
+                        retired = connection.getresponse()
+                        self.assertEqual(retired.status, 404)
+                        retired.read()
+                    complete.assert_not_called()
+                    connection.request("GET", "/connections/oauth/threads", headers={
                         "Authorization": auth, "X-Forwarded-Proto": "http",
                     })
                     start = connection.getresponse()
                     self.assertEqual(start.status, 303)
-                    self.assertEqual(start.getheader("Location"), "https://www.tiktok.com/authorize?test=1")
+                    self.assertEqual(start.getheader("Location"), "https://threads.net/oauth/authorize?test=1")
                     set_cookie = start.getheader("Set-Cookie")
                     self.assertIn("HttpOnly", set_cookie)
                     self.assertIn("SameSite=Lax", set_cookie)
@@ -186,19 +192,19 @@ class SocialOAuthRouteTests(unittest.TestCase):
                     start.read()
 
                     # Provider callback without the matching state cookie is rejected.
-                    connection.request("GET", f"/connections/oauth/callback/tiktok?code=demo&state={state}", headers={"Cookie": "tak_oauth_tiktok=wrong"})
+                    connection.request("GET", f"/connections/oauth/callback/threads?code=demo&state={state}", headers={"Cookie": "tak_oauth_threads=wrong"})
                     invalid = connection.getresponse()
                     self.assertEqual(invalid.status, 400)
                     invalid.read()
                     complete.assert_not_called()
 
                     # A same-browser provider callback is allowed even if the IdP does not forward Basic Auth.
-                    connection.request("GET", f"/connections/oauth/callback/tiktok?code=demo&state={state}", headers={
+                    connection.request("GET", f"/connections/oauth/callback/threads?code=demo&state={state}", headers={
                         "Cookie": cookie, "X-Forwarded-Proto": "http",
                     })
                     callback = connection.getresponse()
                     self.assertEqual(callback.status, 303)
-                    self.assertEqual(callback.getheader("Location"), "/?connected=tiktok")
+                    self.assertEqual(callback.getheader("Location"), "/?connected=threads")
                     self.assertIn("Max-Age=0", callback.getheader("Set-Cookie"))
                     self.assertIn("Secure", callback.getheader("Set-Cookie"))
                     callback.read()
@@ -206,8 +212,8 @@ class SocialOAuthRouteTests(unittest.TestCase):
                     connection.close()
 
                 vault = OAuthTokenVault(token_path, key)
-                self.assertEqual(vault.public_connections()["tiktok"]["account_name"], "takcreator")
-                self.assertEqual(vault.get("tiktok")["refresh_token"], "test-refresh-token")
+                self.assertEqual(vault.public_connections()["threads"]["account_name"], "takcreator")
+                self.assertEqual(vault.get("threads")["refresh_token"], "test-refresh-token")
                 self.assertNotIn("test-access-token", token_path.read_text(encoding="ascii"))
             finally:
                 server.shutdown()
