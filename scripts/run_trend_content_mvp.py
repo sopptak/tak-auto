@@ -1922,12 +1922,10 @@ def _publishing_platform_readiness(oauth_connections: dict, *, media_available: 
         "facebook": (connected("facebook") and token_active("facebook") and {"pages_show_list", "pages_read_engagement", "pages_manage_posts"}.issubset(scopes_for("facebook")) and bool({"CREATE_CONTENT", "MANAGE"}.intersection(tasks))),
         "youtube_shorts": (connected("youtube_shorts") and "https://www.googleapis.com/auth/youtube.upload" in scopes_for("youtube_shorts") and str(youtube.get("refresh_token_configured", "")).lower() == "true" and media_available),
         "instagram_reels": (connected("instagram_reels") and token_active("instagram_reels") and {"instagram_business_basic", "instagram_business_content_publish"}.issubset(scopes_for("instagram_reels")) and media_available and public_media_ready),
-        "tiktok": (connected("tiktok") and token_active("tiktok") and "video.publish" in scopes_for("tiktok") and media_available),
     }
 
 def _queue_payload_for_platform(
     preview: dict, platform: str, media_asset_id: str = "",
-    privacy_level: str = "", is_aigc: bool = False,
 ) -> list[dict]:
     """Build platform payloads only when the required text or media asset exists."""
     if platform == "threads":
@@ -1946,7 +1944,7 @@ def _queue_payload_for_platform(
         if not message:
             raise ValueError("이 콘텐츠에는 Facebook 페이지용 텍스트 초안이 없습니다.")
         return [{"title": title, "body": message}]
-    if platform in {"youtube_shorts", "instagram_reels", "tiktok"}:
+    if platform in {"youtube_shorts", "instagram_reels"}:
         asset = _media_asset_store().get_asset(media_asset_id)
         shorts = preview.get("shorts") or []
         if not shorts:
@@ -1966,21 +1964,10 @@ def _queue_payload_for_platform(
                 "video_path": str(asset.path),
                 "media_asset_id": asset.asset_id,
             }]
-        caption_field = "tiktok_caption" if platform == "tiktok" else "instagram_caption"
-        caption = str(script.get(caption_field) or title).strip()
+        caption = str(script.get("instagram_caption") or title).strip()
         missing_hashtags = [f"#{tag}" for tag in hashtags if f"#{tag}" not in caption]
         if missing_hashtags:
             caption = caption + "\n\n" + " ".join(missing_hashtags)
-        if platform == "tiktok":
-            allowed_privacy = {"PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"}
-            if privacy_level not in allowed_privacy:
-                raise ValueError("TikTok 공개 범위를 명시적으로 선택해야 합니다.")
-            return [{
-                "title": caption,
-                "media_asset_id": asset.asset_id,
-                "privacy_level": privacy_level,
-                "is_aigc": bool(is_aigc),
-            }]
         return [{
             "title": title,
             "caption": caption,
@@ -2055,9 +2042,9 @@ video{{display:block;max-width:100%;max-height:60vh;background:#111;margin:12px 
 code,pre{{overflow-wrap:anywhere}}
 </style></head><body><main>
 <p><a href="/">블로그 원고로 돌아가기</a></p><h1>유튜브 쇼츠 준비</h1><p><a href="/shorts-distribution">한 영상으로 여러 플랫폼 검토</a></p>
-<section><h2>채널 연결</h2><p>{status}</p>{connect}{redirect_hint}{storage_notice}</section>
+<details {"" if ready else "open"}><summary>채널 연결 상태</summary><p>{status}</p>{connect}{redirect_hint}{storage_notice}</details>
 <section><h2>게시 전 미리보기</h2>
-<p>뉴스 쇼츠는 같은 이름의 MP4와 TXT를 함께 선택하면 제목과 기사 출처를 불러옵니다.</p>
+<details><summary>설명 파일 함께 불러오기</summary><p>이전에 만든 1분뉴스는 같은 이름의 MP4와 TXT를 함께 선택하면 제목과 기사 출처를 불러옵니다.</p></details>
 <label>쇼츠 영상 (MP4) <input id="shorts-file" type="file" accept=".mp4,.txt,video/mp4,text/plain" multiple required></label>
 <label>유튜브 제목 <input id="shorts-title" maxlength="100" required></label>
 <label>설명 <textarea id="shorts-description" maxlength="5000" rows="4"></textarea></label>
@@ -2143,6 +2130,8 @@ fileInput.addEventListener("change", async () => {{
   }}
 }});
 video.addEventListener("error", () => {{
+  reviewed = undefined;
+  ticket = undefined;
   if (approve) approve.disabled = true;
   if (objectUrl) feedback.textContent = "이 브라우저에서 영상을 재생하지 못했습니다. MP4 파일을 확인하세요.";
 }});
@@ -2177,12 +2166,15 @@ async function postShorts(path, body, contentType) {{
     headers: {{ "Content-Type": contentType, "X-TAK-CSRF": csrf }},
     body,
   }});
+  if (!(response.headers.get("Content-Type") || "").includes("application/json")) {{
+    throw new Error(response.status === 413 ? "업로드 한도를 초과했습니다. 더 작은 MP4로 시도하세요." : "업로드 응답을 읽지 못했습니다. 로그인과 연결 상태를 확인하세요.");
+  }}
   const result = await response.json();
   if (!response.ok) throw new Error(result.error);
   return result;
 }}
 if (approve) {{
-  video.addEventListener("loadeddata", async () => {{
+  video.addEventListener("loadedmetadata", async () => {{
     const selected = reviewed;
     if (!selected) return;
     try {{
@@ -2277,12 +2269,11 @@ def _page(
         picker = selection(media_assets, distribution_configs, _LOCAL_CSRF_TOKEN, daily_news=_today_news_review())
         dashboard_panel = (
             '<aside class="dashboard-shorts" id="shorts-workspace" aria-labelledby="dashboard-shorts-title">'
-            '<h2 id="dashboard-shorts-title">쇼츠 배포 검토</h2>'
-            '<nav class="dashboard-connections" aria-label="쇼츠 계정 연결">'
-            '<a href="/youtube-shorts">유튜브 연결</a>'
+            '<h2 id="dashboard-shorts-title">쇼츠 올리기</h2>'
+            '<details><summary>채널 연결 및 비공개 업로드</summary><nav class="dashboard-connections" aria-label="쇼츠 계정 연결">'
+            '<a href="/youtube-shorts">유튜브 연결·비공개 업로드</a>'
             '<a href="/connections/oauth/threads">Threads</a>'
-            '<a href="/connections/oauth/instagram_reels">Instagram</a>'
-            '<a href="/connections/oauth/tiktok">TikTok</a></nav>'
+            '<a href="/connections/oauth/instagram_reels">Instagram</a></nav></details>'
             f'<div data-shorts-workspace>{picker}</div></aside>'
         )
         dashboard_script = controls_script(script_nonce)
@@ -2299,11 +2290,10 @@ def _page(
         + ('<option value="youtube_shorts">YouTube Shorts · 업로드 권한 및 MP4 준비됨</option>' if readiness["youtube_shorts"] else '<option value="youtube_shorts" disabled>YouTube Shorts · youtube.upload, refresh token 및 MP4 필요</option>')
         + ('<option value="instagram_reels">Instagram Reels · 게시 권한 및 MP4 준비됨</option>' if readiness["instagram_reels"] else '<option value="instagram_reels" disabled>Instagram Reels · 게시 권한, HTTPS 주소 및 MP4 필요</option>')
         + '<option value="blog" disabled>네이버 블로그 · 수동 게시</option>'
-        + ('<option value="tiktok">TikTok Direct Post · 게시 권한 및 MP4 준비됨</option>' if readiness["tiktok"] else '<option value="tiktok" disabled>TikTok · video.publish 권한 및 MP4 필요</option>')
     )
     media_upload_html = (
         '<section class="toolbar"><h2>쇼츠 영상 파일 등록</h2>'
-        '<p>완성된 MP4를 등록하면 YouTube Shorts, Instagram Reels, TikTok 예약에 연결할 수 있습니다. 최대 100MB.</p>'
+        '<p>완성된 MP4를 등록하면 YouTube Shorts와 Instagram Reels 예약에 연결할 수 있습니다. 최대 100MB.</p>'
         '<input id="media-file" type="file" accept="video/mp4">'
         '<button type="button" id="upload-media">MP4 등록</button>'
         '<p id="media-upload-result" class="meta"></p></section>'
@@ -2678,7 +2668,7 @@ def _page(
   {f'<h3>유튜브 쇼츠 · {len(shorts)}편</h3>' if shorts else ''}
   {"".join(f'<div class="draft"><b>{escape(str(row.get("title", "")))}</b><p><b>첫 3초 후킹</b>: {escape(str(row.get("hook", "")))}</p><button type="button" class="secondary copy" data-copy="short-{len(preview_cards)}-{i}">쇼츠 대본 복사</button><pre id="short-{len(preview_cards)}-{i}">{escape(str(row.get("body", "")))}</pre></div>' for i, row in enumerate(shorts))}
   <div class="stage-two">
-  {"".join(f'<div class="draft"><b>{label}</b><button type="button" class="secondary copy" data-copy="caption-{len(preview_cards)}-{i}">문안 복사</button><pre id="caption-{len(preview_cards)}-{i}">{escape(str(shorts[i].get(field, "")))}</pre></div>' for i in range(len(shorts)) for label, field in [("YouTube 설명란", "youtube_description"), ("Instagram 릴스 문안", "instagram_caption"), ("TikTok 설명문", "tiktok_caption")])}
+  {"".join(f'<div class="draft"><b>{label}</b><button type="button" class="secondary copy" data-copy="caption-{len(preview_cards)}-{i}">문안 복사</button><pre id="caption-{len(preview_cards)}-{i}">{escape(str(shorts[i].get(field, "")))}</pre></div>' for i in range(len(shorts)) for label, field in [("YouTube 설명란", "youtube_description"), ("Instagram 릴스 문안", "instagram_caption")])}
   {"".join(f'<p class="meta">해시태그: {escape(" ".join("#" + str(tag).lstrip("#") for tag in shorts[i].get("hashtags", [])))}</p>' for i in range(len(shorts)))}
   <h3>Threads · {len(threads)}편</h3>
   {"".join(f'<div class="draft"><b>{escape(str(row.get("title", "")))}</b><button type="button" class="secondary copy" data-copy="thread-{len(preview_cards)}-{i}">Threads 글 복사</button><pre id="thread-{len(preview_cards)}-{i}">{escape(str(row.get("body", "")))}</pre></div>' for i, row in enumerate(threads))}
@@ -2694,9 +2684,7 @@ def _page(
       <input type="hidden" name="draft_fingerprint" value="{draft_fingerprint}">
       <label>플랫폼 <select name="platform">{platform_options}</select></label>
       <label>영상 파일 <select name="media_asset_id"><option value="">영상 선택 (영상 플랫폼만)</option>{asset_options}</select></label>
-      <label>TikTok 공개 범위 (TikTok 선택 시 필수) <select name="privacy_level"><option value="">공개 범위 선택</option><option value="SELF_ONLY">나만 보기</option><option value="MUTUAL_FOLLOW_FRIENDS">맞팔로워</option><option value="FOLLOWER_OF_CREATOR">팔로워</option><option value="PUBLIC_TO_EVERYONE">전체 공개</option></select></label>
-      <label><input type="checkbox" name="is_aigc" value="1"> TikTok 영상이 AI 생성 콘텐츠임을 표시</label>
-      <p class="meta">영상 플랫폼은 등록한 MP4를 사용합니다. Instagram은 공개 HTTPS 서명 URL로 Meta가 가져가며, TikTok은 MP4를 TikTok으로 직접 전송하며 Facebook은 선택한 페이지에 텍스트를 게시합니다. TikTok 공개 범위는 실제 계정에서 허용하는 옵션과 일치해야 합니다.</p>
+      <p class="meta">영상 플랫폼은 등록한 MP4를 사용합니다. Instagram은 등록한 MP4를, Facebook은 선택한 페이지용 문구를 사용합니다.</p>
       <label>예약 시각 (한국시간) <input type="datetime-local" name="scheduled_at" required></label>
       <button type="submit">승인하고 예약</button>
     </form>
@@ -2764,7 +2752,7 @@ def _page(
 <p>Perplexity가 최근 7일 공개 웹 자료를 바탕으로 여러 분야의 키워드 최대 20개를 발굴합니다. 선택 키워드 콘텐츠 생성에도 Perplexity API를 한 번 더 사용합니다.</p>
 <form method="post" action="/discover"><button type="submit">Perplexity 최신 트렌드 TOP 20 조사</button></form>
 <p class="meta">검색량 순위가 아니라 최신 근거·한국 독자 관련성·콘텐츠 설명 가치에 따른 편집 후보입니다.</p></section>
-<div class="stage-two">{connection_dashboard(verification_cache=connection_checks, oauth_connections=oauth_connections, oauth_setup=oauth_setup, oauth_storage_error=oauth_storage_error)}</div>
+<div class="stage-two">{connection_dashboard(verification_cache=connection_checks, oauth_connections=oauth_connections, oauth_setup=oauth_setup, oauth_storage_error=oauth_storage_error, excluded_platforms={"tiktok"})}</div>
 <div class="stage-two">{media_upload_html}</div>
 {media_backup_html}
 {saved_drafts_html}
@@ -2844,7 +2832,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p class="stage-two"><a href="/performance" style="color:#d4def0">📈 전체 콘텐츠 성과 대시보드</a> · <a href="/performance/insights" style="color:#d4def0">성과 인사이트</a></p>
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
-{('<nav class="dashboard-nav" aria-label="작업 바로가기"><a href="#blog-workspace">블로그 원고</a><a href="#shorts-workspace">쇼츠 배포 검토</a></nav><div class="dashboard-columns"><section class="dashboard-blog" id="blog-workspace" aria-label="블로그 원고"><h2>블로그 원고</h2>') if dashboard_panel else ''}
+{('<nav class="dashboard-nav" aria-label="작업 바로가기"><a href="#blog-workspace">블로그 원고</a><a href="#shorts-workspace">쇼츠 올리기</a></nav><div class="dashboard-columns"><section class="dashboard-blog" id="blog-workspace" aria-label="블로그 원고"><h2>블로그 원고</h2>') if dashboard_panel else ''}
 <nav class="toolbar draft-nav free-only" aria-label="원고 작업">
 <a href="#scout-trends" data-step-link="source">1. 소재 찾기</a>
 <a href="#free-import" data-step-link="paste">2. 답변 붙여넣기</a>
@@ -3128,7 +3116,7 @@ if (uploadButton) uploadButton.addEventListener("click", async () => {{
   try {{
     const response = await fetch("/media/assets/upload", {{
       method: "POST", credentials: "same-origin",
-      headers: {{ "Content-Type": "video/mp4", "X-Asset-Filename": encodeURIComponent(file.name) }},
+      headers: {{ "Content-Type": "video/mp4", "X-Asset-Filename": encodeURIComponent(file.name), "X-TAK-CSRF": "{_LOCAL_CSRF_TOKEN}" }},
       body: file
     }});
     const payload = await response.json();
@@ -3141,16 +3129,6 @@ if (uploadButton) uploadButton.addEventListener("click", async () => {{
     uploadButton.disabled = false;
   }}
 }});
-const publishForm = document.querySelector('form[action="/queue/approve"]');
-if (publishForm) {{
-  const platformField = publishForm.querySelector('select[name="platform"]');
-  const privacyField = publishForm.querySelector('select[name="privacy_level"]');
-  const syncPrivacyRequirement = () => {{
-    if (privacyField && platformField) privacyField.required = platformField.value === "tiktok";
-  }};
-  if (platformField) platformField.addEventListener("change", syncPrivacyRequirement);
-  syncPrivacyRequirement();
-}}
 </script></body></html>"""
     rendered_page = re.sub(
         r'(<form\b[^>]*\bmethod="post"[^>]*>)',
@@ -3334,7 +3312,7 @@ def create_handler():
                 remaining -= len(chunk)
 
         def _start_oauth(self, platform: str):
-            if platform not in PROVIDERS:
+            if platform == "tiktok" or platform not in PROVIDERS:
                 self._respond("지원하지 않는 SNS입니다.", 404, "text/plain; charset=utf-8")
                 return
             try:
@@ -3360,6 +3338,9 @@ def create_handler():
                     self._respond(_page(_read_json(TREND_PATH, {}), _load_drafts(_postgres_drafts())[1], str(error)), 400)
 
         def _finish_oauth(self, platform: str):
+            if platform == "tiktok":
+                self._respond("지원하지 않는 SNS입니다.", 404, "text/plain; charset=utf-8")
+                return
             if platform == "youtube_shorts" and not self._require_auth():
                 return
             cookie_platform = platform if platform in PROVIDERS else "invalid"
@@ -3610,7 +3591,9 @@ def create_handler():
             public_url = os.getenv("TAK_AUTO_PUBLIC_URL", "")
             if not _same_origin(origin, host, forwarded_proto, public_url):
                 import_request = self.path == "/perplexity/import"
-                if origin == "null" or (not origin and import_request):
+                upload_paths = {"/media/assets/upload", "/shorts-distribution/cover-upload",
+                                "/shorts-distribution/review", "/shorts-distribution/approve"}
+                if origin == "null" or (not origin and (import_request or self.path in upload_paths)):
                     if self._valid_page_csrf_token():
                         return True
                     if import_request:
@@ -3642,7 +3625,7 @@ def create_handler():
             token = parse_qs(body).get("_tak_csrf", [""])[0]
             return bool(token) and hmac.compare_digest(token.encode(), _LOCAL_CSRF_TOKEN.encode())
         def _shorts_distribution_configs(self):
-            from content_engine.shorts_distribution import review_targets
+            from content_engine.shorts_distribution import PUBLIC_PLATFORMS, review_targets
 
             connections, _ = _read_oauth_connections()
             try:
@@ -3651,7 +3634,8 @@ def create_handler():
                 youtube = None
             if youtube and youtube.get("refresh_token"):
                 connections["youtube_shorts"] = youtube
-            return review_targets(connections)
+            targets = review_targets(connections)
+            return {key: targets[key] for key in PUBLIC_PLATFORMS if key in targets}
 
         def _shorts_distribution_response(self, body, *, status=200):
             from content_engine.shorts_distribution_page import page
@@ -3713,10 +3697,8 @@ def create_handler():
 
         def _handle_shorts_distribution(self, approve):
             from shutil import copyfile
-            from content_engine.shorts_distribution import (
-                dispatch_review, lookup_latest_tiktok_request, lookup_tiktok_draft, open_review, prepare_review,
-            )
-            from content_engine.shorts_distribution_page import confirmation, receipt, tiktok_status
+            from content_engine.shorts_distribution import dispatch_review, open_review, prepare_review
+            from content_engine.shorts_distribution_page import confirmation, receipt
             from scripts.review_and_send_short import digest
 
             if not self._validate_post_security():
@@ -3773,33 +3755,9 @@ def create_handler():
                         )
                         self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                         return
-                    if mode == "tiktok_latest_status":
-                        if "tiktok" not in configs:
-                            raise ValueError("상태를 확인하려면 초안을 전송한 TikTok 계정을 연결하세요.")
-                        result = lookup_latest_tiktok_request(
-                            configs["tiktok"], _youtube_channel_vault().store, data_dir=DATA_DIR,
-                        )
-                        self._shorts_distribution_response(tiktok_status(None, result, _LOCAL_CSRF_TOKEN))
-                        return
+                    if mode not in {"selected", "public", "public_selected"} or "tiktok" in form.get("target", []):
+                        raise ValueError("현재 쇼츠 게시 화면에서 지원하는 채널을 선택하세요.")
                     asset = _media_asset_store().get_asset(field("asset"))
-                    if mode in {"tiktok_status", "tiktok_resume", "tiktok_replacement"}:
-                        if "tiktok" not in configs:
-                            raise ValueError("상태를 확인하려면 초안을 전송한 TikTok 계정을 연결하세요.")
-                        result = lookup_tiktok_draft(
-                            asset, configs["tiktok"], _youtube_channel_vault().store, data_dir=DATA_DIR,
-                            resume=mode == "tiktok_resume",
-                        )
-                        if mode != "tiktok_replacement":
-                            self._shorts_distribution_response(tiktok_status(asset, result, _LOCAL_CSRF_TOKEN))
-                            return
-                        if not result.get("can_replace"):
-                            raise ValueError("0바이트의 복구 불가 접수만 새로 검토할 수 있습니다.")
-                        draft, ticket = prepare_review(
-                            asset, ["tiktok"], configs, field("title").strip(), "",
-                            _LOCAL_CSRF_TOKEN.encode(), replacement_id=result["id"],
-                        )
-                        self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
-                        return
                     draft, ticket = prepare_review(
                         asset, form.get("target", []), configs, field("title").strip(),
                         field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=mode, cover_id=verified_cover(asset),
@@ -3809,6 +3767,8 @@ def create_handler():
                 if form.get("confirm") != ["yes"]:
                     raise ValueError("계정과 공개 범위를 확인하고 승인 체크박스를 선택하세요.")
                 draft = open_review(field("ticket"), _LOCAL_CSRF_TOKEN.encode(), configs)
+                if "tiktok" in draft["targets"]:
+                    raise ValueError("현재 쇼츠 게시 화면에서 지원하는 채널을 선택하세요.")
                 asset = _media_asset_store().get_asset(draft["asset_id"])
                 if draft.get("cover_id"):
                     _media_asset_store().cover_bytes(asset.asset_id, draft["cover_id"])
@@ -3818,7 +3778,7 @@ def create_handler():
                     if digest(clip) != draft["sha256"]:
                         raise ValueError("검토 이후 영상이 변경됐습니다. 다시 검토하세요.")
                     results = dispatch_review(draft, clip, _youtube_channel_vault().store, data_dir=DATA_DIR)
-                self._shorts_distribution_response(receipt(results, asset_id=asset.asset_id, csrf=_LOCAL_CSRF_TOKEN, draft=draft))
+                self._shorts_distribution_response(receipt(results))
             except (MediaAssetError, ValueError) as error:
                 self._shorts_distribution_selection(str(error), 400)
             except (DocumentStoreError, SocialOAuthError, RuntimeError, OSError):
@@ -3998,6 +3958,7 @@ def create_handler():
                 self._restore_preview_backup()
                 return
             if urlparse(self.path).path == "/media/assets/upload":
+                self.close_connection = True
                 try:
                     length = _request_body_content_length(self.headers)
                 except ValueError:
@@ -4020,8 +3981,8 @@ def create_handler():
                     self._respond(json.dumps(asset.to_public_dict(), ensure_ascii=False), content_type="application/json; charset=utf-8")
                 except MediaAssetError as error:
                     self._respond(json.dumps({"error": str(error)}, ensure_ascii=False), 400, "application/json; charset=utf-8")
-                except OSError:
-                    self._respond(json.dumps({"error": "영상 파일을 저장하지 못했습니다. 저장 공간을 확인하세요."}, ensure_ascii=False), 507, "application/json; charset=utf-8")
+                except (OSError, DocumentStoreError):
+                    self._respond(json.dumps({"error": "영상 파일을 저장하지 못했습니다. 잠시 후 다시 시도하세요."}, ensure_ascii=False), 507, "application/json; charset=utf-8")
                 return
             if self.path == "/scout/perplexity":
                 report = _read_json(TREND_PATH, {})
@@ -4407,17 +4368,15 @@ def create_handler():
                     if not supplied.isascii() or not hmac.compare_digest(supplied, fingerprint):
                         raise ValueError("초안이 갱신되었습니다. 최신 화면에서 내용을 검토한 뒤 승인하세요.")
                     platform = form.get("platform", [""])[0]
+                    if platform == "tiktok":
+                        raise ValueError("지원하지 않는 게시 플랫폼입니다.")
                     if platform == "youtube_shorts":
                         raise ValueError("유튜브 쇼츠 준비 화면에서 영상을 확인한 뒤 승인하세요.")
                     local_time = datetime.strptime(form.get("scheduled_at", [""])[0], "%Y-%m-%dT%H:%M")
                     scheduled_at = local_time.replace(tzinfo=KST)
                     content_id = "trend-" + fingerprint[:20]
                     media_asset_id = form.get("media_asset_id", [""])[0]
-                    privacy_level = form.get("privacy_level", [""])[0]
-                    is_aigc = form.get("is_aigc", [""])[0] == "1"
-                    payloads = _queue_payload_for_platform(
-                        preview, platform, media_asset_id, privacy_level, is_aigc,
-                    )
+                    payloads = _queue_payload_for_platform(preview, platform, media_asset_id)
                     knowledge_id = str(preview.get("knowledge_id") or "")
                     source_url = str((preview.get("source_urls") or [""])[0] or "")
                     for payload in payloads:

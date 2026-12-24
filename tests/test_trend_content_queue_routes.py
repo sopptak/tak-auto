@@ -710,7 +710,7 @@ class TrendContentQueueRouteTests(unittest.TestCase):
         self.assertTrue(readiness["facebook"])
         self.assertTrue(readiness["youtube_shorts"])
         self.assertFalse(readiness["instagram_reels"])
-        self.assertFalse(readiness["tiktok"])
+        self.assertNotIn("tiktok", readiness)
 
         connections["threads"]["granted_scopes"] += " threads_content_publish"
         connections["threads"]["access_token_configured"] = "false"
@@ -724,7 +724,7 @@ class TrendContentQueueRouteTests(unittest.TestCase):
         self.assertTrue(readiness["facebook"])
         self.assertFalse(readiness["youtube_shorts"])
         self.assertFalse(readiness["instagram_reels"])
-        self.assertFalse(readiness["tiktok"])
+        self.assertNotIn("tiktok", readiness)
 
         readiness = run_trend_content_mvp._publishing_platform_readiness(connections, media_available=True, public_media_ready=True)
         self.assertTrue(all(readiness.values()))
@@ -739,7 +739,7 @@ class TrendContentQueueRouteTests(unittest.TestCase):
         self.assertFalse(readiness["threads"])
         self.assertFalse(readiness["facebook"])
         self.assertFalse(readiness["instagram_reels"])
-        self.assertFalse(readiness["tiktok"])
+        self.assertNotIn("tiktok", readiness)
 
     def test_threads_is_ready_without_a_video_asset(self):
         self.assertEqual(
@@ -779,7 +779,7 @@ class TrendContentQueueRouteTests(unittest.TestCase):
         self.assertEqual(payload[0]["caption"], "Instagram 캡션\n\n#탁자동 #shorts")
 
     def test_video_platforms_require_an_uploaded_media_asset(self):
-        for platform in ("youtube_shorts", "instagram_reels", "tiktok"):
+        for platform in ("youtube_shorts", "instagram_reels"):
             with self.subTest(platform=platform), self.assertRaisesRegex(ValueError, "미디어 자산"):
                 run_trend_content_mvp._queue_payload_for_platform(self.preview, platform, "")
 
@@ -787,18 +787,9 @@ class TrendContentQueueRouteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "수동 게시"):
             run_trend_content_mvp._queue_payload_for_platform(self.preview, "blog")
 
-    def test_tiktok_queue_requires_explicit_privacy_and_uses_registered_video(self):
-        with self.assertRaisesRegex(ValueError, "공개 범위"):
-            run_trend_content_mvp._queue_payload_for_platform(
-                self.preview, "tiktok", self.asset.asset_id,
-            )
-        payload = run_trend_content_mvp._queue_payload_for_platform(
-            self.preview, "tiktok", self.asset.asset_id, "SELF_ONLY", True,
-        )
-        self.assertEqual(payload[0]["media_asset_id"], self.asset.asset_id)
-        self.assertEqual(payload[0]["title"], "TikTok 캡션\n\n#탁자동 #shorts")
-        self.assertEqual(payload[0]["privacy_level"], "SELF_ONLY")
-        self.assertTrue(payload[0]["is_aigc"])
+    def test_tiktok_queue_options_cannot_create_a_job(self):
+        with self.assertRaisesRegex(ValueError, "지원하지 않는"):
+            run_trend_content_mvp._queue_payload_for_platform(self.preview, "tiktok", self.asset.asset_id)
 
     def test_unknown_platform_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "지원하지 않는"):

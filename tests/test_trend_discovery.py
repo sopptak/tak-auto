@@ -154,7 +154,7 @@ class TrendDiscoveryTests(unittest.TestCase):
         self.assertIn("navigator.clipboard.writeText", html)
         self.assertIn("YouTube 설명란", html)
         self.assertIn("Instagram 릴스 문안", html)
-        self.assertIn("TikTok 설명문", html)
+        self.assertNotIn("TikTok 설명문", html)
         self.assertIn("게시 계정 연결 현황", html)
         self.assertIn("네이버 블로그", html)
 

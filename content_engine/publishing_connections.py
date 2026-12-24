@@ -318,6 +318,7 @@ def connection_dashboard(
     oauth_connections: Mapping[str, Mapping[str, str]] | None = None,
     oauth_setup: Mapping[str, Mapping[str, object]] | None = None,
     oauth_storage_error: str = "",
+    excluded_platforms: frozenset[str] = frozenset(),
 ) -> str:
     values = os.environ if environ is None else environ
     publishing_enabled = values.get("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true"
@@ -326,6 +327,8 @@ def connection_dashboard(
                                                oauth_connections=oauth_connections)
     cards = []
     for row in statuses:
+        if row["key"] in excluded_platforms:
+            continue
         state = str(row["state"])
         setup = (oauth_setup or {}).get(str(row["key"]), {})
         missing = ", ".join(str(name) for name in setup.get("missing", [])) if setup else ", ".join(str(name) for name in row["missing"])

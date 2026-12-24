@@ -24,6 +24,7 @@ SCOPES = {
     "tiktok": {"video.upload"},
 }
 PUBLIC_PLATFORMS = ("youtube", "threads", "instagram")
+PUBLIC_MODES = frozenset({"public", "daily_public", "public_selected"})
 
 
 def review_targets(connections):
@@ -46,8 +47,10 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
         selected = [*PUBLIC_PLATFORMS, *(("tiktok",) if include_tiktok else ())]
         if any(key not in configs for key in selected):
             raise ValueError("일괄 배포에 필요한 연결 계정과 전송 권한을 확인하세요.")
-    elif mode != "selected":
+    elif mode not in {"selected", "public_selected"}:
         raise ValueError("지원하지 않는 배포 방식입니다.")
+    if mode == "public_selected" and any(key not in PUBLIC_PLATFORMS for key in selected):
+        raise ValueError("연결된 게시 채널을 선택하세요.")
     if not selected or len(selected) != len(set(selected)) or any(key not in configs for key in selected):
         raise ValueError("연결과 권한이 확인된 계정을 선택하세요.")
     if replacement_id and (mode != "selected" or selected != ["tiktok"]):
@@ -227,7 +230,7 @@ def dispatch_review(draft, clip, store, *, data_dir):
         encrypted_url = cipher.encrypt(upload_url.encode("utf-8")).decode("ascii")
         store.record_upload_request(_upload_key(draft, "tiktok"), request_id, encrypted_url, tiktok_lease)
 
-    public = draft.get("mode") in {"public", "daily_public"}
+    public = draft.get("mode") in PUBLIC_MODES
     calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir,
                          tiktok_initialized=record_tiktok_request, public=public)
 

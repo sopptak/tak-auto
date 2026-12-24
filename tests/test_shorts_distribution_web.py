@@ -46,13 +46,13 @@ class DistributionWebTests(TestCase):
         h._shorts_distribution_selection = Mock()
         return h
 
-    def test_review_of_four_accounts_has_no_send(self):
-        handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", target=list(self.targets))
+    def test_review_of_three_accounts_has_no_send(self):
+        handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", target=["youtube", "threads", "instagram"])
         with patch("content_engine.shorts_distribution.dispatch_review") as send:
             handler._handle_shorts_distribution(approve=False)
         send.assert_not_called()
         html = handler._shorts_distribution_response.call_args.args[0]
-        for entry in ("YouTube", "Threads", "Instagram", "TikTok", "비공개", "초안", 'name="confirm"'):
+        for entry in ("YouTube", "Threads", "Instagram", "비공개", 'name="confirm"'):
             self.assertIn(entry, html)
 
     def test_thumbnail_is_previewed_and_bound_to_the_review(self):
@@ -111,12 +111,20 @@ class DistributionWebTests(TestCase):
         self.assertIn("기존 영상 공개 전환", html)
         self.assertNotIn("<b>TikTok</b>", html)
 
-    def test_public_review_can_include_tiktok_only_as_an_inbox_draft(self):
+    def test_public_review_rejects_retired_target(self):
         handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", mode="public", target=["tiktok"])
         handler._handle_shorts_distribution(approve=False)
+        self.assertEqual(handler._shorts_distribution_selection.call_args.args[1], 400)
+        handler._shorts_distribution_response.assert_not_called()
+
+    def test_public_picker_reviews_only_the_selected_channels(self):
+        handler = self.handler(asset="test-asset", title="제목", mode="public_selected", target=["youtube", "threads"])
+        handler._handle_shorts_distribution(approve=False)
         html = handler._shorts_distribution_response.call_args.args[0]
-        self.assertIn("<b>TikTok</b>", html)
-        self.assertIn("받은편지함 초안", html)
+        self.assertIn("일괄 공개 게시 승인", html)
+        self.assertIn("기존 영상 공개 전환", html)
+        self.assertIn("<b>Threads</b>", html)
+        self.assertNotIn("<b>Instagram</b>", html)
 
     def test_public_review_does_not_silently_drop_a_disconnected_account(self):
         del self.targets["instagram"]
@@ -124,18 +132,15 @@ class DistributionWebTests(TestCase):
         handler._handle_shorts_distribution(approve=False)
         self.assertEqual(handler._shorts_distribution_selection.call_args.args[1], 400)
 
-    def test_tiktok_status_mode_never_opens_the_dispatch_path(self):
-        handler = self.handler(asset="test-asset", mode="tiktok_status")
-        with patch.object(web, "_youtube_channel_vault"), \
-                patch("content_engine.shorts_distribution.lookup_tiktok_draft",
-                      return_value={"state": "missing_request_id"}) as lookup, \
+    def test_retired_tiktok_modes_never_contact_the_provider(self):
+        with patch("content_engine.shorts_distribution.TikTokClient") as client, \
                 patch("content_engine.shorts_distribution.dispatch_review") as send:
-            handler._handle_shorts_distribution(approve=False)
-        lookup.assert_called_once()
-        send.assert_not_called()
-        html = handler._shorts_distribution_response.call_args.args[0]
-        self.assertIn("접수 ID가 없어 도착 확인 불가", html)
-        self.assertNotIn("/shorts-distribution/approve", html)
+            for mode in ("tiktok_status", "tiktok_resume", "tiktok_replacement", "tiktok_latest_status"):
+                request = self.handler(asset="test-asset", mode=mode)
+                request._handle_shorts_distribution(approve=False)
+                self.assertEqual(request._shorts_distribution_selection.call_args.args[1], 400)
+            client.assert_not_called()
+            send.assert_not_called()
 
     def test_tiktok_status_checks_the_original_request_without_claiming_or_uploading(self):
         from content_engine.tiktok_publisher import TikTokDraftStatus
@@ -159,28 +164,13 @@ class DistributionWebTests(TestCase):
             client.return_value.send_video_draft.assert_not_called()
         store.claim_upload.assert_not_called()
 
-    def test_latest_tiktok_receipt_can_be_checked_without_a_video_or_any_send(self):
-        from content_engine.tiktok_publisher import TikTokDraftStatus
-
-        handler = self.handler(mode="tiktok_latest_status")
-        vault = Mock()
-        vault.store.latest_tiktok_request.return_value = "original-receipt"
-        with patch.object(web, "_youtube_channel_vault", return_value=vault), \
-                patch.object(web, "_media_asset_store") as assets, \
-                patch("content_engine.shorts_distribution.linked", return_value={"access_token": "token"}), \
-                patch("content_engine.shorts_distribution.TikTokClient") as client, \
-                patch("content_engine.shorts_distribution.dispatch_review") as send:
-            client.return_value.get_draft_status.return_value = TikTokDraftStatus("SEND_TO_USER_INBOX")
-            handler._handle_shorts_distribution(approve=False)
-            client.return_value.get_draft_status.assert_called_once_with("original-receipt")
-            client.return_value.send_video_draft.assert_not_called()
-            client.return_value.resume_video_draft.assert_not_called()
-            assets.assert_not_called()
-            send.assert_not_called()
-        vault.store.claim_upload.assert_not_called()
-        html = handler._shorts_distribution_response.call_args.args[0]
-        self.assertIn("받은편지함", html)
-        self.assertNotIn("/shorts-distribution/approve", html)
+    def test_legacy_tiktok_approval_ticket_cannot_send(self):
+        _, ticket = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", web._LOCAL_CSRF_TOKEN.encode())
+        handler = self.handler(ticket=ticket, confirm="yes")
+        with patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler._handle_shorts_distribution(approve=True)
+        send.assert_not_called()
+        self.assertEqual(handler._shorts_distribution_selection.call_args.args[1], 400)
 
     def test_receipt_lookup_refreshes_expired_access_and_checks_the_same_request(self):
         from content_engine.tiktok_publisher import TikTokAPIError, TikTokDraftStatus
@@ -345,12 +335,13 @@ class DistributionWebTests(TestCase):
         send.assert_not_called()
 
     def test_verified_approval_calls_one_dispatch_without_network(self):
-        _, ticket = prepare_review(self.asset, list(self.targets), self.targets, "제목", "", web._LOCAL_CSRF_TOKEN.encode())
+        targets = ["youtube", "threads", "instagram"]
+        _, ticket = prepare_review(self.asset, targets, self.targets, "제목", "", web._LOCAL_CSRF_TOKEN.encode())
         with patch("content_engine.shorts_distribution.dispatch_review", return_value={}) as send:
             with patch.object(web, "_youtube_channel_vault"):
                 self.handler(ticket=ticket, confirm="yes")._handle_shorts_distribution(approve=True)
         send.assert_called_once()
-        self.assertEqual(set(send.call_args.args[0]["targets"]), set(self.targets))
+        self.assertEqual(set(send.call_args.args[0]["targets"]), set(targets))
         self.assertEqual(send.call_args.kwargs["data_dir"], web.DATA_DIR)
 
     def test_reconnected_account_requires_new_review(self):
@@ -406,10 +397,11 @@ class DistributionWebTests(TestCase):
         self.assertIn("탁자동 대시보드", html)
         self.assertIn('id="blog-workspace"', html)
         self.assertIn('id="shorts-workspace"', html)
-        self.assertIn("<details>\n<summary>쇼츠 배포 사용법</summary>", html)
-        self.assertIn("휴대폰에서 같은 계정으로 TikTok 앱", html)
+        self.assertIn("쇼츠 올리기", html)
+        self.assertNotIn("TikTok", html)
+        self.assertNotIn("tiktok", html)
         self.assertIn('action="/perplexity/import"', html)
         review = html.split('action="/shorts-distribution/review"', 1)[1].split("</form>", 1)[0]
         self.assertEqual(review.count('name="_tak_csrf"'), 1)
-        self.assertIn("전송 전 검토", review)
+        self.assertIn("게시 전 검토", review)
         self.assertNotIn("선택한 플랫폼 승인 및 전송", review)

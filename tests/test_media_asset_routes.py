@@ -589,6 +589,29 @@ class MediaAssetRouteTests(unittest.TestCase):
             urlopen(cross_origin, timeout=5)
         self.assertEqual(origin_error.exception.code, 403)
 
+    def test_video_upload_without_origin_requires_the_page_token(self):
+        for origin, token, expected in ((None, None, 403), (None, "wrong", 403),
+                                        ("https://other.example", app._LOCAL_CSRF_TOKEN, 403),
+                                        (None, app._LOCAL_CSRF_TOKEN, 200),
+                                        ("null", app._LOCAL_CSRF_TOKEN, 200)):
+            with self.subTest(origin=origin, expected=expected):
+                payload, request = self._upload()
+                if origin is None:
+                    request.remove_header("Origin")
+                else:
+                    request.add_header("Origin", origin)
+                if token:
+                    request.add_header("X-TAK-CSRF", token)
+                if expected == 403:
+                    with self.assertRaises(HTTPError) as rejected:
+                        urlopen(request, timeout=5)
+                    self.assertEqual(rejected.exception.code, expected)
+                    rejected.exception.close()
+                else:
+                    with urlopen(request, timeout=5) as response:
+                        asset = app._media_asset_store().get_asset(json.load(response)["asset_id"])
+                    self.assertEqual(asset.path.read_bytes(), payload)
+
     def test_upload_rejects_wrong_content_type(self):
         # This route rejects the content type before reading the body. Keep this
         # negative request bodyless so Windows does not reset the loopback socket
