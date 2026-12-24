@@ -156,8 +156,12 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
     checks = []
     for key, label in LABELS.items():
         if key == "tiktok":
-            if configs.get(key, {}).get("direct"):
-                checks.append('<label><input type="checkbox" name="target" value="tiktok"> TikTok 직접 게시</label>')
+            if configs.get(key, {}).get("buffer"):
+                username = escape(configs[key]["buffer"]["username"])
+                checks.append(f'<label><input type="checkbox" name="target" value="tiktok"> TikTok 공개 게시 · @{username} (Buffer)</label>')
+            elif configs.get(key, {}).get("direct"):
+                checks.append('<small>현재 TikTok 테스트 연결은 비공개 계정에서만 사용할 수 있습니다.</small>')
+                checks.append('<label><input type="checkbox" name="target" value="tiktok"> TikTok 직접 게시 · 테스트</label>')
             else:
                 checks.append('<a href="/connections/oauth/tiktok-direct">TikTok 직접 게시 권한 연결</a>')
             continue
@@ -166,7 +170,21 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
         else:
             checks.append(f'<label><input type="checkbox" disabled> {label} · 연결 필요</label>')
     notice = f'<p role="alert">{escape(message)}</p>' if message else ""
-    disabled = "" if any(key in configs for key in PUBLIC_PLATFORMS) or configs.get("tiktok", {}).get("direct") else " disabled"
+    tiktok = configs.get("tiktok", {})
+    can_review = any(key in configs for key in PUBLIC_PLATFORMS) or tiktok.get("direct") or tiktok.get("buffer")
+    disabled = "" if can_review else " disabled"
+    buffer_label = "TikTok 공개 게시 연결 변경" if configs.get("tiktok", {}).get("buffer") else "TikTok 공개 게시 연결"
+    buffer_setup = f'''<details><summary>{buffer_label}</summary>
+<p>Buffer 무료 계정에 TikTok 채널을 연결하고 API 키를 발급하세요.</p>
+<a href="https://publish.buffer.com/settings/channels" target="_blank" rel="noopener noreferrer">Buffer 채널 연결</a>
+· <a href="https://publish.buffer.com/settings/api" target="_blank" rel="noopener noreferrer">API 키 발급</a>
+<small>계정 조회, 게시물 읽기·쓰기, 미디어 업로드 권한을 선택하세요.</small>
+<form action="/shorts-distribution/review" method="post" autocomplete="off">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<label>TikTok 사용자 이름 <input name="buffer_username" required placeholder="@사용자이름" value="{escape(tiktok.get("buffer", {}).get("username", ""))}"></label>
+<label>Buffer API 키 <input type="password" name="buffer_key" required autocomplete="new-password" maxlength="1024"></label>
+<label><input type="checkbox" name="buffer_confirm" value="yes" required> 이 계정을 TikTok 공개 게시에 연결합니다.</label>
+<p role="alert"></p><button type="submit" name="mode" value="buffer_connect">연결 확인 및 저장</button></form></details>'''
     daily = (f'<details><summary>기존 1분뉴스 검토</summary>{_daily_news_card(daily_news, configs, csrf)}</details>'
              if daily_news else "")
     return f'''{notice}<form action="/shorts-distribution/review" method="post">
@@ -185,7 +203,7 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
 <details><summary>이미 TikTok에 올린 영상 기록</summary>
 <label>게시물 주소 <input type="url" name="manual_url" placeholder="https://www.tiktok.com/@계정/video/영상번호"></label>
 <button type="submit" name="mode" value="tiktok_record">기존 영상 기록 검토</button>
-<small>현재 선택한 MP4와 기존 게시물을 연결해 중복 전송을 막습니다.</small></details></form>{daily}'''
+<small>현재 선택한 MP4와 기존 게시물을 연결해 중복 전송을 막습니다.</small></details></form>{buffer_setup}{daily}'''
 
 
 def _tiktok_controls(settings):
@@ -213,6 +231,8 @@ def confirmation(draft, ticket, csrf):
     controls = ""
     if draft.get("tiktok_direct"):
         modes["tiktok"] = "직접 게시 · 선택한 공개 범위 적용"
+        if draft["tiktok_direct"].get("buffer"):
+            modes["tiktok"] = "Buffer를 통해 즉시 공개 게시 요청 · 영상과 소개글 전송"
         controls = _tiktok_controls(draft["tiktok_direct"])
         label = "선택한 채널 게시 승인"
     items = "".join(f'<li><b>{LABELS[key]}</b> · {escape(account["name"])}'
@@ -258,6 +278,8 @@ def _result_text(row):
         parts.append(f'접수 ID {escape(str(row["id"]))}')
     if row.get("stage"):
         parts.append(f'단계 {escape(str(row["stage"]))}')
+    if row.get("message"):
+        parts.append(escape(row["message"]))
     if row.get("reason"):
         parts.append(f'오류 코드 {escape(str(row["reason"]))}')
         if row["reason"].split("/")[0] == "190":
@@ -303,5 +325,7 @@ Instagram 릴스 목록에 이 영상이 없는 것을 확인했고, Instagram�
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
 <button type="submit" name="mode" value="check_tiktok_direct">TikTok 게시 상태 확인</button></form>'''
-    return (f'<section><h2 tabindex="-1">게시 결과</h2><ul>{items}</ul>{studio}{retry}{status}</section>'
+    link = tiktok.get("url")
+    published = f'<p><a href="{escape(link)}" target="_blank" rel="noopener noreferrer">TikTok 영상 확인</a></p>' if link else ""
+    return (f'<section><h2 tabindex="-1">게시 결과</h2><ul>{items}</ul>{studio}{retry}{status}{published}</section>'
             '<a href="/shorts-distribution">다른 영상 검토</a>')

@@ -15,6 +15,7 @@ from scripts.review_and_send_short import (
 from scripts.run_daily_news_shorts import upload_client
 
 from .social_oauth import SocialOAuthClient, SocialOAuthError, TOKEN_FILE_NAME, _fernet
+from . import buffer_tiktok
 from .social_oauth_storage import open_social_token_vault
 from .trend_publishers import InstagramPublishUncertainError
 from .publishing_queue import PermanentPublishError
@@ -53,18 +54,26 @@ def review_targets(connections):
     return targets
 
 
-def tiktok_review(asset, account, *, data_dir):
+def tiktok_review(asset, account, *, data_dir, store=None):
     from mutagen.mp4 import MP4
     from mutagen import MutagenError
 
-    if not account.get("direct"):
+    if not account.get("direct") and not account.get("buffer"):
         raise ValueError("TikTok 직접 게시 권한으로 다시 연결하세요.")
-    row = linked("tiktok", "video.publish", account["id"], data_dir=data_dir)
-    creator = TikTokClient(access_token=row["access_token"], open_id=account["id"]).creator_info()
     try:
         duration = MP4(asset.path).info.length
     except (MutagenError, OSError, ValueError):
         raise ValueError("TikTok 게시용 MP4의 재생 시간을 확인하세요.") from None
+    if account.get("buffer"):
+        client, channel = buffer_tiktok.connection(store)
+        if not client or channel != account["buffer"] or client.channel(channel["username"]) != channel:
+            raise ValueError("Buffer의 TikTok 계정을 다시 연결하세요.")
+        if not 3 <= duration <= 600 or asset.path.stat().st_size > 100_000_000:
+            raise ValueError("Buffer에는 3초~10분, 100MB 이하의 MP4를 선택하세요.")
+        return {"username": channel["username"], "nickname": account["name"], "duration": duration,
+                "privacy": ["PUBLIC_TO_EVERYONE"], "features": [], "buffer": True}
+    row = linked("tiktok", "video.publish", account["id"], data_dir=data_dir)
+    creator = TikTokClient(access_token=row["access_token"], open_id=account["id"]).creator_info()
     if not 0 < duration <= creator.get("max_video_post_duration_sec", 0):
         raise ValueError("TikTok 계정의 허용 영상 길이를 확인하세요.")
     username = str(creator.get("creator_username") or "")
@@ -82,7 +91,10 @@ def tiktok_review(asset, account, *, data_dir):
 
 def approve_tiktok(draft, form):
     settings = draft.get("tiktok_direct")
-    if not settings or draft["mode"] != "public_selected" or not draft["accounts"]["tiktok"].get("direct"):
+    account = draft["accounts"]["tiktok"]
+    if (not settings or draft["mode"] != "public_selected"
+            or bool(settings.get("buffer")) != bool(account.get("buffer"))
+            or not (account.get("direct") or account.get("buffer"))):
         raise ValueError("TikTok 직접 게시 권한으로 다시 검토하세요.")
     privacy = form.get("tiktok_privacy", [])
     enabled = form.get("tiktok_feature", [])
@@ -107,6 +119,16 @@ def check_tiktok_direct(draft, store, *, data_dir):
     request_id = previous.get("request_id")
     if not request_id:
         raise ValueError("TikTok 접수 ID가 없습니다.")
+    if bool(previous.get("buffer_post")) != bool(draft["tiktok_direct"].get("buffer")):
+        raise ValueError("기존 접수의 게시 경로가 다릅니다. 기존 서비스에서 상태를 확인하세요.")
+    if draft["tiktok_direct"].get("buffer"):
+        client, channel = buffer_tiktok.connection(store)
+        if not client or channel != draft["accounts"]["tiktok"]["buffer"]:
+            raise ValueError("Buffer 채널을 다시 확인하세요.")
+        result = client.status(request_id, channel)
+        if result["state"] == "posted":
+            store.complete_upload(key, request_id)
+        return result
     account = draft["targets"]["tiktok"]
     row = linked("tiktok", "video.publish", account, data_dir=data_dir)
     result = TikTokClient(access_token=row["access_token"], open_id=account).get_draft_status(request_id)
@@ -157,6 +179,9 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
     if mode == "tiktok_record":
         draft["manual_url"] = manual_url.rstrip("/")
     if direct and "tiktok" in approved:
+        if direct.get("buffer") and (len((caption or title).encode("utf-16-le")) // 2 > 2200
+                                     or len(re.findall(r"#\w+", caption or title)) > 5):
+            raise ValueError("TikTok 소개글은 2,200자 이하, 해시태그는 5개 이하로 입력하세요.")
         draft["tiktok_direct"] = direct
     if cover_id:
         draft["cover_id"] = cover_id
@@ -345,7 +370,7 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
         store.record_upload_request(_upload_key(draft, "tiktok"), request_id, encrypted_url, tiktok_lease)
 
     public = draft.get("mode") in PUBLIC_MODES
-    calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir,
+    calls = destinations(draft, clip, store, approved_web_review=True, data_dir=data_dir,
                          tiktok_initialized=record_tiktok_request, public=public)
 
     def unpack_result(result):
@@ -390,7 +415,8 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                         "id": saved_id or previous.get("request_id")}
             if previous.get("tiktok_error"):
                 existing["reason"] = previous["tiktok_error"]
-            if direct and not saved_id and previous.get("request_id"):
+            if (direct and not saved_id and previous.get("request_id")
+                    and bool(previous.get("buffer_post")) == bool(direct.get("buffer"))):
                 existing["direct"] = True
             if platform == "instagram" and not saved_id:
                 existing["resume"] = bool(previous.get("instagram_container"))
@@ -404,9 +430,13 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                 def record_direct(request_id):
                     nonlocal tiktok_request_id
                     tiktok_request_id = request_id
-                    store.record_tiktok_direct_request(key, request_id)
+                    store.record_tiktok_direct_request(key, request_id, buffer_post=bool(direct.get("buffer")))
 
                 result = call(on_initialized=record_direct)
+                if direct.get("buffer"):
+                    if result["state"] == "posted":
+                        store.complete_upload(key, result["id"])
+                    return result
                 store.complete_upload(key, result.post_id or result.publish_id)
                 return {"state": "posted", "id": result.post_id or result.publish_id}
             if platform == "instagram":
@@ -414,6 +444,8 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                                  on_container=lambda value: store.record_instagram_container(key, value))
             else:
                 remote_id = call()
+        except buffer_tiktok.BufferError as error:
+            return {"state": "check_provider", "id": tiktok_request_id, "direct": True, "message": str(error)}
         except (InstagramPublishUncertainError, PermanentPublishError) as error:
             if platform != "instagram":
                 return {"state": "check_provider", "id": None}

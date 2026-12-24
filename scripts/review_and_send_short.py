@@ -152,9 +152,20 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             calls["instagram"] = send_instagram
     if "tiktok" in targets:
         direct = manifest.get("tiktok_direct")
-        row = linked("tiktok", "video.publish" if direct else "video.upload", targets["tiktok"], data_dir=data_dir)
-        tiktok = TikTokClient(access_token=row["access_token"], open_id=targets["tiktok"])
-        if direct:
+        if direct and direct.get("buffer"):
+            from content_engine.buffer_tiktok import connection
+
+            if not approved_web_review or direct.get("privacy_level") != "PUBLIC_TO_EVERYONE":
+                raise ValueError("TikTok 전체 공개를 승인해 주세요.")
+            client, channel = connection(db)
+            if not client or channel != manifest["accounts"]["tiktok"]["buffer"]:
+                raise ValueError("Buffer의 TikTok 연결이 변경됐습니다.")
+            calls["tiktok"] = lambda on_initialized: client.publish(
+                clip, channel, caption or manifest["title"], ai=direct["is_aigc"], on_initialized=on_initialized,
+            )
+        elif direct:
+            row = linked("tiktok", "video.publish", targets["tiktok"], data_dir=data_dir)
+            tiktok = TikTokClient(access_token=row["access_token"], open_id=targets["tiktok"])
             if not approved_web_review or not direct.get("privacy_level"):
                 raise ValueError("TikTok 직접 게시에는 대시보드 승인이 필요합니다.")
             calls["tiktok"] = lambda on_initialized: tiktok.publish_video(
@@ -164,6 +175,8 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
                 reviewed_creator=direct, on_initialized=on_initialized,
             )
         else:
+            row = linked("tiktok", "video.upload", targets["tiktok"], data_dir=data_dir)
+            tiktok = TikTokClient(access_token=row["access_token"], open_id=targets["tiktok"])
             calls["tiktok"] = lambda: tiktok.send_video_draft(clip, on_initialized=tiktok_initialized)
     if "youtube" in targets:
         youtube, shared = upload_client()

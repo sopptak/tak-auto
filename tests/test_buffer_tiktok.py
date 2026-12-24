@@ -1,0 +1,82 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from cryptography.fernet import Fernet
+
+from content_engine import buffer_tiktok
+from content_engine.shorts_distribution import dispatch_review, check_tiktok_direct, manual_tiktok_key, _upload_key
+
+
+class BufferTikTokTests(TestCase):
+    def setUp(self):
+        self.token = "fake-buffer-test-key"
+        self.channel = {"username": "example", "channel": "channel-1", "org": "org-1"}
+        self.channel_row = {"name": "@example", "service": "tiktok", "id": "channel-1",
+                            "isDisconnected": False, "isLocked": False, "isQueuePaused": False,
+                            "allowedActions": ["scheduleUpdates"]}
+        self.responses = [{"data": {"account": {"organizations": [{"id": "org-1"}]}}},
+                          {"data": {"channels": [self.channel_row]}}]
+        self.store = Mock()
+        self.store.read_upload.return_value = None
+        self.store.claim_upload.return_value = None
+        key = patch.dict("os.environ", {"TAK_AUTO_OAUTH_ENCRYPTION_KEY": Fernet.generate_key().decode()})
+        key.start()
+        self.addCleanup(key.stop)
+        self.draft = {"targets": {"tiktok": "tt"}, "accounts": {"tiktok": {"id": "tt", "buffer": self.channel}},
+                      "mode": "public_selected", "sha256": "x", "title": "제목", "caption": "소개",
+                      "tiktok_direct": {"buffer": True, "privacy_level": "PUBLIC_TO_EVERYONE", "is_aigc": False}}
+
+    def test_connection_verifies_channel_and_encrypts_key(self):
+        with patch.object(buffer_tiktok, "_request", side_effect=self.responses) as request:
+            self.assertEqual(buffer_tiktok.connect(self.store, self.token, "@example"), self.channel)
+        self.assertEqual(request.call_count, 2)
+        encrypted = self.store.write_buffer_connection.call_args.args[0]
+        self.assertNotIn(self.token, encrypted)
+        self.store.read_buffer_connection.return_value = encrypted
+        client, channel = buffer_tiktok.connection(self.store)
+        self.assertEqual((client.key, channel), (self.token, self.channel))
+
+    def test_wrong_channel_never_replaces_connection(self):
+        with patch.object(buffer_tiktok, "_request", side_effect=self.responses):
+            with self.assertRaises(buffer_tiktok.BufferError):
+                buffer_tiktok.connect(self.store, self.token, "@another")
+        self.store.write_buffer_connection.assert_not_called()
+
+    def test_manual_duplicate_is_blocked_before_upload(self):
+        self.store.read_upload.return_value = {"video_id": "existing"}
+        client = Mock()
+        with patch.object(buffer_tiktok, "connection", return_value=(client, self.channel)):
+            result = dispatch_review(self.draft, Path("clip.mp4"), self.store, data_dir=Path("."))
+        self.store.read_upload.assert_called_once_with(manual_tiktok_key("x"))
+        self.assertEqual(result["tiktok"]["state"], "manual")
+        client.publish.assert_not_called()
+        self.store.claim_upload.assert_not_called()
+
+    def test_immediate_post_reserves_receipt_and_status_only_never_reposts(self):
+        post = {"id": "receipt", "channelId": "channel-1", "channelService": "tiktok",
+                "schedulingType": "automatic", "status": "sending"}
+        replies = self.responses + [
+            {"id": "asset", "type": "video", "status": "ready"},
+            {"data": {"createPost": {"__typename": "PostActionSuccess", "post": {"id": "receipt"}}}},
+            {"data": {"post": post}}, {"data": {"post": {**post, "status": "sent"}}},
+        ]
+        client = buffer_tiktok.BufferTikTok(self.token)
+        with TemporaryDirectory() as directory, patch.object(buffer_tiktok, "_request", side_effect=replies) as request, \
+                patch.object(buffer_tiktok, "connection", return_value=(client, self.channel)):
+            clip = Path(directory) / "clip.mp4"
+            clip.write_bytes(b"test")
+            result = dispatch_review(self.draft, clip, self.store, data_dir=clip.parent)
+            self.assertEqual(result["tiktok"]["state"], "processing")
+            self.store.complete_upload.assert_not_called()
+            key = _upload_key(self.draft, "tiktok")
+            self.store.record_tiktok_direct_request.assert_called_once_with(key, "receipt", buffer_post=True)
+            self.store.read_upload.return_value = {"request_id": "receipt", "buffer_post": True}
+            self.assertEqual(check_tiktok_direct(self.draft, self.store, data_dir=clip.parent)["state"], "posted")
+            self.store.complete_upload.assert_called_once_with(key, "receipt")
+            self.assertEqual(request.call_count, 6)
+            body = json.loads(request.call_args_list[3].args[2])["variables"]["input"]
+            self.assertEqual((body["mode"], body["schedulingType"]), ("shareNow", "automatic"))
+            self.assertEqual(body["assets"], [{"video": {"id": "asset"}}])

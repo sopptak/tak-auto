@@ -45,13 +45,22 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
     def read_connection(self):
         return self._read_state("connection")
 
+    def read_buffer_connection(self):
+        return self._read_state("buffer_tiktok")
+
+    def write_buffer_connection(self, encrypted: str):
+        self._write_connection("buffer_tiktok", encrypted)
+
     def write_connection(self, encrypted: str):
+        self._write_connection("connection", encrypted)
+
+    def _write_connection(self, key: str, encrypted: str):
         with self._connection() as connection:
             connection.execute(
                 """insert into tak_auto_private.youtube_shorts_state (key, payload)
-                   values ('connection', to_jsonb(%s::text))
+                   values (%s, to_jsonb(%s::text))
                    on conflict (key) do update set payload = excluded.payload, updated_at = now()""",
-                (encrypted,),
+                (key, encrypted),
             )
 
     def claim_upload(self, key: str):
@@ -145,13 +154,14 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
             )
 
 
-    def record_tiktok_direct_request(self, key: str, request_id: str):
+    def record_tiktok_direct_request(self, key: str, request_id: str, *, buffer_post=False):
         with self._connection() as connection:
             row = connection.execute(
                 """update tak_auto_private.youtube_shorts_state
-                   set payload = payload || jsonb_build_object('request_id', %s::text), updated_at = now()
+                   set payload = payload || jsonb_build_object('request_id', %s::text, 'buffer_post', %s::boolean),
+                       updated_at = now()
                    where key = %s and payload->>'status' = 'uploading' and not (payload ? 'request_id')
-                   returning key""", (request_id, self._upload_db_key(key)),
+                   returning key""", (request_id, buffer_post, self._upload_db_key(key)),
             ).fetchone()
             if not row:
                 raise ValueError("TikTok 접수 기록을 저장할 수 없습니다.")

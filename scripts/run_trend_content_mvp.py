@@ -3638,6 +3638,7 @@ def create_handler():
             token = parse_qs(body).get("_tak_csrf", [""])[0]
             return bool(token) and hmac.compare_digest(token.encode(), _LOCAL_CSRF_TOKEN.encode())
         def _shorts_distribution_configs(self):
+            from content_engine import buffer_tiktok
             from content_engine.shorts_distribution import PUBLIC_PLATFORMS, review_targets
 
             connections, _ = _read_oauth_connections()
@@ -3648,7 +3649,16 @@ def create_handler():
             if youtube and youtube.get("refresh_token"):
                 connections["youtube_shorts"] = youtube
             targets = review_targets(connections)
-            return {key: row for key, row in targets.items() if key in PUBLIC_PLATFORMS or row.get("direct")}
+            configs = {key: row for key, row in targets.items() if key in PUBLIC_PLATFORMS or row.get("direct")}
+            try:
+                _, channel = buffer_tiktok.connection(_youtube_channel_vault().store)
+            except (buffer_tiktok.BufferError, SocialOAuthError, DocumentStoreError, ValueError):
+                channel = None
+            if channel:
+                account = configs.setdefault("tiktok", {"id": "buffer:" + channel["channel"],
+                                                         "name": "@" + channel["username"]})
+                account["buffer"] = channel
+            return configs
 
         def _shorts_distribution_response(self, body, *, status=200):
             from content_engine.shorts_distribution_page import page
@@ -3710,6 +3720,7 @@ def create_handler():
 
         def _handle_shorts_distribution(self, approve):
             from shutil import copyfile
+            from content_engine import buffer_tiktok
             from content_engine.shorts_distribution import (
                 approve_tiktok, check_tiktok_direct, dispatch_review, manual_tiktok_key, open_review, prepare_review,
                 retry_youtube_cover, tiktok_review,
@@ -3760,6 +3771,20 @@ def create_handler():
             try:
                 if not approve:
                     mode = field("mode") or "selected"
+                    if mode == "buffer_connect":
+                        if form.get("buffer_confirm") != ["yes"] or len(form.get("buffer_key", [])) != 1:
+                            raise ValueError("Buffer 연결 계정과 API 키를 확인하세요.")
+                        username = field("buffer_username").strip().lstrip("@").lower()
+                        if configs.get("tiktok", {}).get("direct"):
+                            from content_engine.shorts_distribution import TikTokClient, linked
+                            account = configs["tiktok"]["id"]
+                            token = linked("tiktok", "video.publish", account, data_dir=DATA_DIR)
+                            creator = TikTokClient(token["access_token"], account).creator_info()
+                            if username != str(creator.get("creator_username", "")).lower():
+                                raise ValueError("탁자동에 연결한 TikTok 계정과 사용자 이름이 다릅니다.")
+                        channel = buffer_tiktok.connect(_youtube_channel_vault().store, field("buffer_key").strip(), username)
+                        self._shorts_distribution_selection("TikTok @" + channel["username"] + " · Buffer 연결 완료")
+                        return
                     if mode == "daily_public":
                         daily = _today_news_review()
                         if not daily or daily["asset_id"] != field("asset"):
@@ -3780,7 +3805,8 @@ def create_handler():
                     if mode == "public_selected" and "tiktok" in selected:
                         if _youtube_channel_vault().store.read_upload(manual_tiktok_key(digest(asset.path))):
                             raise ValueError("이미 TikTok에 등록된 영상입니다. TikTok을 선택 해제하세요.")
-                        direct = tiktok_review(asset, configs.get("tiktok", {}), data_dir=DATA_DIR)
+                        direct = tiktok_review(asset, configs.get("tiktok", {}), data_dir=DATA_DIR,
+                                               store=_youtube_channel_vault().store)
                     draft, ticket = prepare_review(
                         asset, selected, configs, field("title").strip(),
                         field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=mode, cover_id=verified_cover(asset),
@@ -3820,7 +3846,7 @@ def create_handler():
                         results = dispatch_review(draft, clip, store, data_dir=DATA_DIR,
                                                   instagram_retry=field("mode") == "retry_instagram")
                 self._shorts_distribution_response(receipt(results, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
-            except (MediaAssetError, ValueError) as error:
+            except (MediaAssetError, ValueError, buffer_tiktok.BufferError) as error:
                 self._shorts_distribution_selection(str(error), 400)
             except (DocumentStoreError, SocialOAuthError, RuntimeError, OSError):
                 self._shorts_distribution_selection("전송 환경 또는 결과를 확인할 수 없습니다. 재전송 전 각 계정을 확인하세요.", 503)
