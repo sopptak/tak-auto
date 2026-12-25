@@ -3401,7 +3401,9 @@ def create_handler():
 
         def do_HEAD(self):
             path = urlparse(self.path).path
-            if path.startswith("/media/assets/"):
+            if path.startswith("/longform-review/video/"):
+                self._serve_longform_video(path)
+            elif path.startswith("/media/assets/"):
                 self._serve_media_asset(path.removeprefix("/media/assets/"))
             elif path.startswith("/media/covers/"):
                 self._serve_shorts_cover(path.removeprefix("/media/covers/"), signed=True)
@@ -3414,6 +3416,12 @@ def create_handler():
                 self._respond(json.dumps(_health_payload(local_bind=local_bind)), content_type="application/json; charset=utf-8")
                 return
             request_path = urlparse(self.path).path
+            if request_path == "/internal/longform/pending":
+                self._handle_longform_render(False)
+                return
+            if request_path.startswith("/longform-review/video/"):
+                self._serve_longform_video(request_path)
+                return
             if request_path == "/internal/daily-news/review-status":
                 self._handle_scheduled_news_status()
                 return
@@ -3553,6 +3561,9 @@ def create_handler():
             # use their own asset-store path and do not hold this lock.
             global _AI_PROVIDER_ACTION_IN_FLIGHT
             request_path = urlparse(self.path).path
+            if request_path == "/internal/longform/prepare":
+                self._handle_longform_render(True)
+                return
             if request_path in {"/longform-review/register", "/longform-review/decision"}:
                 self._handle_longform_review(request_path)
                 return
@@ -3607,6 +3618,87 @@ def create_handler():
                 return
             with STATE_MUTATION_LOCK:
                 self._do_post_impl()
+
+        def _longform_store(self):
+            from content_engine.longform_media import LongformMediaStore
+            if os.getenv("TAK_AUTO_DATA_BACKEND", "file").strip().lower() != "postgres":
+                raise DocumentStoreError("Private Postgres storage required")
+            return LongformMediaStore(os.getenv("TAK_AUTO_DATA_DSN", "") or os.getenv("TAK_AUTO_QUEUE_DSN", ""),
+                                      ssl_root_cert=os.getenv("TAK_AUTO_DATA_SSL_ROOT_CERT", "") or os.getenv("TAK_AUTO_QUEUE_SSL_ROOT_CERT", "") or "system")
+
+        def _handle_longform_render(self, upload):
+            from content_engine import longform_media as media
+            def response(payload, status=200):
+                self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
+            self.close_connection = True
+            if not media.authorize(self.headers.get("Authorization", "")):
+                response({"error": "Workflow authorization required"}, 403)
+                return
+            try:
+                store = self._longform_store()
+                if not upload:
+                    response(media.pending(store.read("longform_review", [])))
+                    return
+                if self.headers.get("Content-Type") != "application/octet-stream":
+                    response({"error": "Binary upload required"}, 415)
+                    return
+                self.connection.settimeout(120)
+                meta, video = media.read_upload(self.rfile, _request_body_content_length(self.headers))
+                with STATE_MUTATION_LOCK:
+                    result = store.save(meta, video)
+                response(result, 200 if result["status"] == "review_ready" else 409)
+            except (ValueError, UnicodeError):
+                response({"error": "Invalid render package"}, 400)
+            except (DocumentStoreError, OSError):
+                response({"error": "Private render storage unavailable"}, 503)
+
+        def _serve_longform_video(self, path):
+            from content_engine import longform_media as media
+            if not self._require_auth():
+                return
+            try:
+                parts = path.removeprefix("/longform-review/video/").split("/")
+                if len(parts) != 2 or any(not p.isascii() or not p.isdecimal() or len(p) > 6 for p in parts):
+                    self._respond("Not found", 404, "text/plain")
+                    return
+                episode, revision = map(int, parts)
+                store = self._longform_store()
+                size = store.size(episode, revision)
+                if not size:
+                    self._respond("Not found", 404, "text/plain")
+                    return
+                try:
+                    start, end, partial = media.byte_range(self.headers.get("Range", ""), size)
+                except ValueError:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                length = end - start + 1
+                data = None if self.command == "HEAD" else store.read_range(episode, revision, start, length)
+                if self.command != "HEAD" and (data is None or len(data) != length):
+                    self._respond("Video unavailable", 503, "text/plain")
+                    return
+            except (DocumentStoreError, OSError):
+                self._respond("Video unavailable", 503, "text/plain")
+                return
+            self.send_response(206 if partial else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Disposition", f'inline; filename="longform-{episode}-{revision}.mp4"')
+            self.end_headers()
+            if data is not None:
+                try:
+                    self.wfile.write(data)
+                except OSError:
+                    pass
 
         def _handle_longform_review(self, path):
             if not self._require_auth():
