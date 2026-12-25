@@ -1,0 +1,53 @@
+name: Longform Korean voice preflight
+
+on:
+  push:
+    branches:
+      - codex/phase1-ui-simplification
+    paths:
+      - .github/workflows/longform-voice-preflight.yml
+
+permissions:
+  contents: read
+
+jobs:
+  voice-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install voice and media tools
+        run: |
+          python -m pip install edge-tts==7.4.0
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Render and validate a non-private Korean test sentence
+        run: |
+          python - <<'PY'
+          import asyncio, edge_tts
+          async def main():
+              await asyncio.wait_for(edge_tts.Communicate(
+                  "오늘은 잠시 걸음을 멈추고 우리가 살아가는 방향을 돌아봅니다.",
+                  "ko-KR-InJoonNeural", rate="-12%"
+              ).save("test.mp3"), timeout=90)
+          asyncio.run(main())
+          PY
+          ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=0x243447:s=1920x1080:r=12 -i test.mp3 -shortest -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 64k -movflags +faststart test.mp4
+          ffmpeg -hide_banner -loglevel error -i test.mp4 -f null -
+          python - <<'PY'
+          import json, subprocess
+          p = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", "test.mp4"]))
+          assert 2 < float(p["format"]["duration"]) < 30
+          assert {s["codec_type"] for s in p["streams"]} == {"video", "audio"}
+          print("PASS: Korean narration and 1080p MP4 decode")
+          PY
+          ffmpeg -hide_banner -i test.mp4 -vn -af volumedetect -f null - 2> volume.log
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          m = re.search(r"mean_volume: (-?[0-9.]+) dB", Path("volume.log").read_text())
+          assert m and float(m.group(1)) > -45, "No audible speech detected"
+          print("PASS: audible narration signal")
+          PY
+          rm -f test.mp3 test.mp4 volume.log
