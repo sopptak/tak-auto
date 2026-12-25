@@ -42,6 +42,7 @@ from content_engine.publishing_connections import (
 from content_engine.postgres_draft_store import PostgresDraftStore
 from content_engine.postgres_queue_store import open_publishing_queue, queue_backend
 from content_engine.postgres_document_store import DocumentStoreError, PostgresDocumentStore
+from content_engine import longform_review
 from content_engine.daily_news_review import DailyNewsMediaAssets, DailyNewsReviewStore
 from content_engine.social_oauth_storage import open_social_token_vault
 from content_engine.publishing_queue import QueueError, QueueStoreError, queue_dashboard
@@ -96,6 +97,7 @@ DATA_DIR, USING_EPHEMERAL_STORAGE = _resolve_writable_data_dir(CONFIGURED_DATA_D
 TREND_PATH = DATA_DIR / "tak_auto_live_trends.json"
 PREVIEW_PATH = DATA_DIR / "tak_auto_content_previews.json"
 APPROVAL_ARCHIVE_PATH = DATA_DIR / "tak_auto_approval_archive.json"
+LONGFORM_REVIEW_PATH = DATA_DIR / "tak_auto_longform_review.json"
 INSIGHTS_PATH = DATA_DIR / "tak_performance_insights.json"
 QUEUE_PATH = DATA_DIR / "tak_auto_publishing_queue.json"
 CONNECTION_CHECKS_PATH = DATA_DIR / "publishing_connection_checks.json"
@@ -236,6 +238,8 @@ def _content_document_key(path: Path) -> str | None:
         return "previews"
     if resolved == APPROVAL_ARCHIVE_PATH.resolve():
         return "approval_archive"
+    if resolved == LONGFORM_REVIEW_PATH.resolve():
+        return "longform_review"
     return None
 
 
@@ -2832,7 +2836,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p class="stage-two"><a href="/performance" style="color:#d4def0">📈 전체 콘텐츠 성과 대시보드</a> · <a href="/performance/insights" style="color:#d4def0">성과 인사이트</a></p>
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
-{('<nav class="dashboard-nav" aria-label="작업 바로가기"><a href="#blog-workspace">블로그 원고</a><a href="#shorts-workspace">쇼츠 올리기</a></nav><div class="dashboard-columns"><section class="dashboard-blog" id="blog-workspace" aria-label="블로그 원고"><h2>블로그 원고</h2>') if dashboard_panel else ''}
+{('<nav class="dashboard-nav" aria-label="작업 바로가기"><a href="#blog-workspace">블로그 원고</a><a href="#shorts-workspace">쇼츠 올리기</a><a href="/longform-review">롱폼 검수</a></nav><div class="dashboard-columns"><section class="dashboard-blog" id="blog-workspace" aria-label="블로그 원고"><h2>블로그 원고</h2>') if dashboard_panel else '<nav><a href="/longform-review">롱폼 검수</a></nav>'}
 <nav class="toolbar draft-nav free-only" aria-label="원고 작업">
 <a href="#scout-trends" data-step-link="source">1. 소재 찾기</a>
 <a href="#free-import" data-step-link="paste">2. 답변 붙여넣기</a>
@@ -3429,6 +3433,12 @@ def create_handler():
                 return
             if not self._require_auth():
                 return
+            if request_path == "/longform-review":
+                try:
+                    self._respond(longform_review.page(_read_json(LONGFORM_REVIEW_PATH, []), _LOCAL_CSRF_TOKEN))
+                except (DocumentStoreError, OSError, ValueError):
+                    self._respond(longform_review.page([], _LOCAL_CSRF_TOKEN, "검수 저장소를 열 수 없습니다. 저장소 설정을 확인하세요."), 503)
+                return
             if request_path == "/shorts-distribution":
                 self._shorts_distribution_selection()
                 return
@@ -3543,6 +3553,9 @@ def create_handler():
             # use their own asset-store path and do not hold this lock.
             global _AI_PROVIDER_ACTION_IN_FLIGHT
             request_path = urlparse(self.path).path
+            if request_path in {"/longform-review/register", "/longform-review/decision"}:
+                self._handle_longform_review(request_path)
+                return
             if request_path in {"/shorts-distribution/review", "/shorts-distribution/approve"}:
                 self._handle_shorts_distribution(request_path.endswith("/approve"))
                 return
@@ -3594,6 +3607,40 @@ def create_handler():
                 return
             with STATE_MUTATION_LOCK:
                 self._do_post_impl()
+
+        def _handle_longform_review(self, path):
+            if not self._require_auth():
+                return
+            origin = self.headers.get("Origin", "")
+            if origin and not _same_origin(origin, self.headers.get("Host", ""), self.headers.get("X-Forwarded-Proto", "http"), os.getenv("TAK_AUTO_PUBLIC_URL", "")):
+                self._respond("동일한 탁자동 화면에서 다시 시도하세요.", 403)
+                return
+            try:
+                size = _request_body_content_length(self.headers)
+                if not 0 < size <= 1_500_000:
+                    raise ValueError("제작 패키지 크기 제한을 초과했습니다.")
+                form = parse_qs(_read_utf8_request_body(self.rfile, size), keep_blank_values=True)
+                def field(name):
+                    return form.get(name, [""])[0]
+                if not hmac.compare_digest(field("_tak_csrf").encode(), _LOCAL_CSRF_TOKEN.encode()):
+                    self._respond("검수 화면을 새로 열어 주세요.", 403)
+                    return
+                with STATE_MUTATION_LOCK:
+                    records = _read_json(LONGFORM_REVIEW_PATH, [])
+                    if path.endswith("/register"):
+                        updated = longform_review.register(records, field("package"))
+                    else:
+                        updated = longform_review.review(records, int(field("episode")), int(field("revision")), field("status"), field("note"), field("published_url"))
+                    _write_json(LONGFORM_REVIEW_PATH, updated)
+                self._redirect("/longform-review")
+            except ValueError as error:
+                try:
+                    records = _read_json(LONGFORM_REVIEW_PATH, [])
+                except (DocumentStoreError, OSError, ValueError):
+                    records = []
+                self._respond(longform_review.page(records, _LOCAL_CSRF_TOKEN, str(error)), 400)
+            except (DocumentStoreError, OSError):
+                self._respond(longform_review.page([], _LOCAL_CSRF_TOKEN, "검수 저장에 실패했습니다. 다시 시도하세요."), 503)
 
         def _validate_post_security(self) -> bool:
             if not self._require_auth():
