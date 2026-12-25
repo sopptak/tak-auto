@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .social_oauth import TOKEN_FILE_NAME
@@ -20,13 +21,25 @@ class _NoRedirects(HTTPRedirectHandler):
 
 
 def _request(key, url, body, headers):
-    request = Request(url, data=body, headers={**headers, "Authorization": "Bearer " + key}, method="POST")
+    request = Request(url, data=body, headers={**headers, "Authorization": "Bearer " + key,
+                                             "Accept": "application/json", "User-Agent": "TAK-AUTO/1.0"}, method="POST")
     try:
         with build_opener(_NoRedirects()).open(request, timeout=45) as response:
             data = json.loads(response.read(1_000_001))
-    except (OSError, ValueError) as error:
-        if getattr(error, "code", None) in {401, 403}:
-            raise BufferError("Buffer API 키와 채널 권한을 확인하세요.") from None
+    except HTTPError as error:
+        with error:
+            if error.code == 401:
+                raise BufferError("Buffer가 API 키를 거부했습니다 (401). 발급한 원본 키와 만료일을 확인하세요.") from None
+            if error.code == 403:
+                if "insufficient_scope" in error.headers.get("WWW-Authenticate", ""):
+                    raise BufferError("Buffer 키 권한이 부족합니다 (403). 계정 조회, 게시물 읽기·쓰기, 미디어 업로드 권한을 확인하세요.") from None
+                if "text/html" in error.headers.get("Content-Type", ""):
+                    raise BufferError("Buffer가 탁자동 서버의 요청을 차단했습니다 (403). 계정 권한과 별도로 접속 상태를 확인하세요.") from None
+                raise BufferError("Buffer가 요청을 거부했습니다 (403). 계정 및 채널 접근 권한을 확인하세요.") from None
+            if error.code == 429:
+                raise BufferError("Buffer 요청 한도에 도달했습니다 (429). 사용량을 확인하세요.") from None
+            raise BufferError(f"Buffer 응답 오류 ({error.code})") from None
+    except (OSError, ValueError):
         raise BufferError("Buffer 응답을 확인할 수 없습니다.") from None
     if not isinstance(data, dict) or data.get("errors"):
         raise BufferError("Buffer 요청을 확인할 수 없습니다. 연결과 권한을 확인하세요.")
@@ -35,6 +48,8 @@ def _request(key, url, body, headers):
 
 class BufferTikTok:
     def __init__(self, key):
+        if "•" in key or "…" in key or "<redacted>" in key or "***" in key:
+            raise ValueError("가려진 키가 입력됐습니다. Buffer에서 원본 API 키를 복사해 주세요.")
         if not re.fullmatch(r"[\x21-\x7e]{16,1024}", key):
             raise ValueError("Buffer API 키를 확인하세요.")
         self.key = key

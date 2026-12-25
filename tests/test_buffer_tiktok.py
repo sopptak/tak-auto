@@ -29,6 +29,27 @@ class BufferTikTokTests(TestCase):
                       "mode": "public_selected", "sha256": "x", "title": "제목", "caption": "소개",
                       "tiktok_direct": {"buffer": True, "privacy_level": "PUBLIC_TO_EVERYONE", "is_aigc": False}}
 
+    def test_masked_key_never_reaches_buffer(self):
+        with patch.object(buffer_tiktok, "_request") as request:
+            with self.assertRaisesRegex(ValueError, "가려진 키"):
+                buffer_tiktok.connect(Path("."), "•" * 32 + "test", "@example")
+            request.assert_not_called()
+
+    def test_http_error_identifies_cause_without_disclosing_token(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        for code, headers, message in (
+            (401, {}, "API 키를 거부"),
+            (403, {"WWW-Authenticate": "Bearer error=insufficient_scope"}, "권한이 부족"),
+            (403, {"Content-Type": "text/html"}, "서버의 요청을 차단"),
+        ):
+            error = HTTPError("https://api.buffer.com", code, "", headers, BytesIO(self.token.encode()))
+            with patch.object(buffer_tiktok, "build_opener") as opener:
+                opener.return_value.open.side_effect = error
+                with self.assertRaisesRegex(buffer_tiktok.BufferError, message) as failure:
+                    buffer_tiktok.BufferTikTok(self.token).channel("example")
+                self.assertNotIn(self.token, str(failure.exception))
+
     def test_connection_verifies_channel_and_encrypts_key(self):
         with TemporaryDirectory() as directory, patch.dict("os.environ", {"TAK_AUTO_DATA_BACKEND": "file"}), \
                 patch.object(buffer_tiktok, "_request", side_effect=self.responses) as request:

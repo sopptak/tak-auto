@@ -56,6 +56,9 @@ document.addEventListener("submit", async (event) => {{
   if (progress) progress.textContent = data.get("mode") === "retry_youtube_cover"
     ? "YouTube 영상 처리 상태를 확인하는 중입니다…" : "게시와 썸네일 결과를 확인하는 중입니다…";
   try {{
+    if (data.get("mode") === "buffer_connect" && /[•…]|[*]{{3,}}|<redacted>/.test(data.get("buffer_key"))) {{
+      throw new Error("가려진 키가 입력됐습니다. Buffer에서 원본 API 키를 복사해 주세요.");
+    }}
     if (data.get("mode") === "public_selected" && !data.has("target")) {{
       throw new Error("게시할 채널을 하나 이상 선택하세요.");
     }}
@@ -183,7 +186,7 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
 <form action="/shorts-distribution/review" method="post" autocomplete="off">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <label>TikTok 사용자 이름 <input name="buffer_username" required placeholder="@사용자이름" value="{escape(tiktok.get("buffer", {}).get("username", ""))}"></label>
-<label>Buffer API 키 <input type="password" name="buffer_key" required autocomplete="new-password" maxlength="1024"></label>
+<label>Buffer API 키 <input type="password" name="buffer_key" required autocomplete="new-password" minlength="16" maxlength="1024"></label>
 <label><input type="checkbox" name="buffer_confirm" value="yes" required> 이 계정을 TikTok 공개 게시에 연결합니다.</label>
 <p role="alert"></p><button type="submit" name="mode" value="buffer_connect">연결 확인 및 저장</button></form></details>'''
     daily = (f'<details><summary>기존 1분뉴스 검토</summary>{_daily_news_card(daily_news, configs, csrf)}</details>'
