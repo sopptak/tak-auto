@@ -1,5 +1,6 @@
 """Render the oldest private pending longform episode. No public artifact or upload."""
 import asyncio
+import base64
 import hashlib
 import json
 import math
@@ -112,14 +113,141 @@ def card(path, headline, episode, index):
     im.save(path)
 
 
+def caption_rows(text, boundaries, duration):
+    """Group speech metadata into readable caption phrases, keeping original spacing."""
+    from PIL import ImageFont
+    source = re.sub(r"\s+", " ", text).strip()
+    font_path = "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc"
+    if os.name == "nt":
+        font_path = "C:/Windows/Fonts/NotoSerifKR-VF.ttf"
+    font = ImageFont.truetype(font_path, 72, index=0 if os.name == "nt" else 1)
+    words = []
+    cursor = 0
+    for event in boundaries:
+        word = event["text"].strip()
+        if not word:
+            continue
+        start = event["offset"] / 10_000_000
+        end = min(duration, (event["offset"] + event["duration"]) / 10_000_000)
+        if start >= duration or end <= start:
+            continue
+        pos = source.find(word, cursor)
+        if pos == -1 or pos - cursor > 12:
+            # Korean number readings or tokenizer variants may differ from source.
+            piece = " " + word
+        else:
+            prefix = source[cursor:pos]
+            # Punctuation between words belongs to the previous spoken phrase.
+            trailing = re.match(r"^[,.;:!?。！？…]+", prefix)
+            if trailing and words:
+                old_start, old_end, old_piece = words[-1]
+                words[-1] = (old_start, old_end, old_piece + trailing.group(0))
+                prefix = prefix[len(trailing.group(0)):]
+            piece = prefix + word
+            cursor = pos + len(word)
+        words.append((start, end, piece))
+    if not words:
+        raise ValueError("No speech boundaries for captions")
+    if cursor and len(source) - cursor <= 10:
+        a,b,last = words[-1]; words[-1] = (a,b,last + source[cursor:])
+
+    def wrap(s):
+        out, line = [], ""
+        for word in s.strip().split():
+            joined = (line + " " + word).strip()
+            if line and font.getlength(joined) > 1000:
+                out.append(line); line = word
+            else:
+                line = joined
+        if line:
+            out.append(line)
+        return out
+
+    groups = []
+    phrase = ""; start = end = 0.0
+    for a,b,piece in words:
+        candidate = phrase + piece
+        if phrase and (len(wrap(candidate)) > 2 or b-start > 5.5 or (re.search(r"[.!?。！？]\s*$", phrase) and end-start > 1.0)):
+            groups.append((start,end,wrap(phrase)))
+            phrase = ""
+        if not phrase:
+            start = a
+        phrase += piece; end = b
+    if phrase:
+        groups.append((start,end,wrap(phrase)))
+    result = []
+    for i,(a,b,lines) in enumerate(groups):
+        stop = min(duration, groups[i+1][0] if i+1 < len(groups) else b+.28)
+        if stop > a and lines:
+            result.append((a,stop,lines))
+    if not result:
+        raise ValueError("No caption groups")
+    return result
+
+
+def ass_time(seconds):
+    cs = max(0, round(seconds*100))
+    return f"{cs//360000}:{cs//6000%60:02}:{cs//100%60:02}.{cs%100:02}"
+
+
+def write_ass(path, cues):
+    # A different original layout, using a readable serif and real archival picture.
+    header = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Narration,Noto Serif CJK KR,72,&H00EBF9FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,4,95,840,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    lines = []
+    for a,b,phrase in cues:
+        # Prevent source punctuation from becoming ASS markup.
+        safe = r"\N".join(s.replace("\\", "").replace("{", "(").replace("}", ")") for s in phrase)
+        lines.append(f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{{\\an4\\pos(95,520)}}{safe}")
+    path.write_text(header+"\n".join(lines)+"\n",encoding="utf-8")
+
+
+def backdrop(path, item):
+    from PIL import Image, ImageDraw, ImageFont
+    if "쇼펜하우어" in item["script"]:
+        # Johann Schäfer, 1859; Artistosteles, CC0 colorization (2019).
+        # https://commons.wikimedia.org/wiki/File:Arthur_Schopenhauer_colorized.png
+        asset = Path(__file__).parent / "assets" / "schopenhauer_backdrop.b64"
+        path.write_bytes(base64.b64decode(asset.read_text(encoding="ascii"), validate=True))
+    else:
+        # Other topics do not borrow an unrelated philosopher's likeness.
+        im = Image.new("RGB", (1920,1080), "#151312")
+        d = ImageDraw.Draw(im)
+        font = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",39,index=1)
+        d.text((90,73),"인생의 후반전",font=font,fill="#e0c79c")
+        d.line((90,148,320,148),fill="#b4905b",width=3)
+        im.save(path, quality=90)
+
+
 async def speak(text, path, rate):
     import edge_tts
+    async def receive():
+        boundaries = []
+        with path.open("wb") as f:
+            async for event in edge_tts.Communicate(text, VOICE, rate=rate, boundary="WordBoundary").stream():
+                if event["type"] == "audio":
+                    f.write(event["data"])
+                elif event["type"] == "WordBoundary":
+                    boundaries.append(event)
+        return boundaries
     for i in range(3):
         try:
-            await asyncio.wait_for(edge_tts.Communicate(text, VOICE, rate=rate).save(str(path)), 180)
-            if path.stat().st_size < 1000:
-                raise ValueError("Empty speech")
-            return
+            boundaries = await asyncio.wait_for(receive(), 180)
+            if path.stat().st_size < 1000 or not boundaries:
+                raise ValueError("Empty speech or caption timings")
+            return boundaries
         except Exception:
             path.unlink(missing_ok=True)
             if i == 2:
@@ -144,38 +272,44 @@ def merge_pcm(files, output, pause):
 
 
 async def narration(root, sections, rate):
-    durations, chapter_wavs = [], []
+    durations, chapter_wavs, chapter_cues = [], [], []
     for i, (_, body) in enumerate(sections):
-        parts = []
+        parts, cues, offset = [], [], 0.0
         for j, chunk in enumerate(chunks(body)):
             mp3, wav = root / f"part-{i}-{j}.mp3", root / f"part-{i}-{j}.wav"
-            await speak(chunk, mp3, rate)
+            boundaries = await speak(chunk, mp3, rate)
             ffmpeg("-i", mp3, "-ac", "1", "-ar", SAMPLE_RATE, "-c:a", "pcm_s16le", wav)
+            with wave.open(str(wav),"rb") as wf:
+                seconds = wf.getnframes()/wf.getframerate()
+            cues.extend((a+offset,b+offset,lines) for a,b,lines in caption_rows(chunk,boundaries,seconds))
+            offset += seconds + .35
             mp3.unlink(); parts.append(wav)
         path = root / f"chapter-{i}.wav"
         duration = merge_pcm(parts, path, .35)
         for p in parts: p.unlink()
-        chapter_wavs.append(path); durations.append(duration)
+        chapter_wavs.append(path); durations.append(duration); chapter_cues.append(cues)
         print(f"Narrated chapter {i+1}/{len(sections)}, {duration:.1f}s", flush=True)
-    return durations, chapter_wavs
+    return durations, chapter_wavs, chapter_cues
 
 
 async def render(root, item):
     sections = split_script(item["script"])
     rate = RATE
-    durations, wavs = await narration(root, sections, rate)
+    durations, wavs, captions = await narration(root, sections, rate)
     if sum(durations) + .7 * (len(sections) - 1) < 1800:
         rate = "-22%"
         print("Adjusting narration rate for requested minimum duration", flush=True)
-        durations, wavs = await narration(root, sections, rate)
+        durations, wavs, captions = await narration(root, sections, rate)
     total = sum(durations) + .7 * (len(sections) - 1)
     if not 1800 <= total <= 3600:
         raise ValueError(f"Narration duration outside target: {total:.1f}s")
+    bg = root / "backdrop.jpg"
+    backdrop(bg,item)
     for i, duration in enumerate(durations):
-        png, mp4 = root / f"card-{i}.png", root / f"clip-{i}.mp4"
-        card(png, item["title"] if i == 0 else sections[i][0], item["episode"], i)
+        ass, mp4 = root / f"captions-{i}.ass", root / f"clip-{i}.mp4"
+        write_ass(ass,captions[i])
         extra = .7 if i < len(sections) - 1 else 0
-        ffmpeg("-loop", "1", "-framerate", "12", "-i", png, "-t", f"{duration+extra:.6f}", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage", "-crf", "27", "-pix_fmt", "yuv420p", "-an", mp4)
+        ffmpeg("-loop", "1", "-framerate", "12", "-i", bg, "-vf", f"ass={ass}", "-t", f"{duration+extra:.6f}", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage", "-crf", "29", "-g", "120", "-pix_fmt", "yuv420p", "-an", mp4)
         print(f"Rendered chapter visual {i+1}/{len(sections)}", flush=True)
     audio = root / "narration.wav"; merge_pcm(wavs, audio, .7)
     concat = root / "concat.txt"
