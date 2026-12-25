@@ -12,6 +12,7 @@ RESULT_LABELS = {
     "check_youtube_visibility": "YouTube 공개 상태 확인 필요", "check_provider": "플랫폼 결과 미확정",
     "processing": "플랫폼에서 처리 중", "failed": "전송 실패",
     "manual": "기존 수동 게시 기록 · 중복 전송 차단", "posted": "게시 완료",
+    "scheduled": "예약 확인",
 }
 
 
@@ -197,6 +198,10 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
 <label>소개글과 해시태그 <textarea name="caption" maxlength="{MAX_COMMON_CAPTION}" rows="4" aria-describedby="shorts-caption-help"></textarea></label>
 <small id="shorts-caption-help">Threads는 {MAX_THREADS_CAPTION}자까지입니다. 더 긴 글은 검토 화면에서 Threads용으로 줄인 내용을 보여드립니다.</small>
 <fieldset><legend>게시할 채널</legend>{"".join(checks)}</fieldset>
+<details><summary>예약 게시 (선택)</summary>
+<label>게시 날짜와 시간 · 한국 시간 <input type="datetime-local" name="scheduled_local" step="60"></label>
+<small>빈칸이면 즉시 게시합니다. 예약은 5분 이후부터 YouTube와 Buffer로 연결된 TikTok만 선택하세요.</small>
+</details>
 <details><summary>썸네일 추가 (선택)</summary>{_cover_input()}</details>
 <p role="alert"></p><button type="submit" name="mode" value="public_selected"{disabled}>게시 전 검토</button>
 <p>다음 화면에서 영상과 채널을 확인한 뒤 게시를 승인합니다.</p>
@@ -235,6 +240,13 @@ def confirmation(draft, ticket, csrf):
             modes["tiktok"] = "Buffer를 통해 즉시 공개 게시 요청 · 영상과 소개글 전송"
         controls = _tiktok_controls(draft["tiktok_direct"])
         label = "선택한 채널 게시 승인"
+    if draft.get("publish_at"):
+        label = "예약 게시 승인"
+        when = escape(draft["scheduled_local"].replace("T", " "))
+        for key in draft["targets"]:
+            modes[key] = f"{when} 한국 시간 · 공개 예약"
+        if "tiktok" in draft["targets"]:
+            modes["tiktok"] += " · Buffer로 영상과 소개글 전송"
     items = "".join(f'<li><b>{LABELS[key]}</b> · {escape(account["name"])}'
                     f'<small>{escape(modes[key])}</small></li>'
                     for key, account in draft["accounts"].items())
@@ -320,7 +332,7 @@ Instagram 릴스 목록에 이 영상이 없는 것을 확인했고, Instagram�
 <p data-approval-status role="status"></p></form>'''
     tiktok = results.get("tiktok") or {}
     status = ""
-    if ticket and tiktok.get("direct") and tiktok.get("id") and tiktok["state"] in {"processing", "check_provider"}:
+    if ticket and tiktok.get("direct") and tiktok.get("id") and tiktok["state"] in {"processing", "check_provider", "scheduled"}:
         status = f'''<form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">

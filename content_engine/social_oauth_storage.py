@@ -64,6 +64,10 @@ class PostgresOAuthTokenVault(OAuthTokenVault):
         with self._transaction():
             super().save(*args, **kwargs)
 
+    def save_buffer_connection(self, key, channel):
+        with self._transaction():
+            super().save_buffer_connection(key, channel)
+
     def refresh_tiktok_access(self, *args, **kwargs):
         with self._transaction():
             return super().refresh_tiktok_access(*args, **kwargs)

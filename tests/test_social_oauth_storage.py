@@ -34,9 +34,13 @@ class SocialOAuthStorageTests(TestCase):
             first = PostgresOAuthTokenVault(Path(folder) / "first.enc", key, store)
             for platform in ("threads", "instagram_reels", "tiktok"):
                 first.save(platform, {"access_token": f"private-{platform}"}, {"account_id": platform})
+            first.save_buffer_connection("private-buffer", {"username": "test"})
             self.assertNotIn("private-", database.encrypted)
             restarted = PostgresOAuthTokenVault(Path(folder) / "different.enc", key, store)
             self.assertEqual(set(restarted.public_connections()), {"threads", "instagram_reels", "tiktok"})
             self.assertEqual(first.get("tiktok"), restarted.get("tiktok"))
+            self.assertEqual(restarted.read_buffer_connection()["key"], "private-buffer")
+            self.assertNotIn("private-buffer", str(restarted.public_connections()))
             self.assertTrue(restarted.disconnect("threads"))
+            self.assertEqual(first.read_buffer_connection()["key"], "private-buffer")
             self.assertIsNone(first.get("threads"))

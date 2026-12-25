@@ -157,11 +157,12 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
 
             if not approved_web_review or direct.get("privacy_level") != "PUBLIC_TO_EVERYONE":
                 raise ValueError("TikTok 전체 공개를 승인해 주세요.")
-            client, channel = connection(db)
+            client, channel = connection(data_dir)
             if not client or channel != manifest["accounts"]["tiktok"]["buffer"]:
                 raise ValueError("Buffer의 TikTok 연결이 변경됐습니다.")
             calls["tiktok"] = lambda on_initialized: client.publish(
                 clip, channel, caption or manifest["title"], ai=direct["is_aigc"], on_initialized=on_initialized,
+                publish_at=manifest.get("publish_at", ""),
             )
         elif direct:
             row = linked("tiktok", "video.publish", targets["tiktok"], data_dir=data_dir)
@@ -190,9 +191,11 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             if existing_video_id is not None:
                 video_id = youtube.make_video_public(existing_video_id, account.channel_id)
             else:
+                publish_at = manifest.get("publish_at", "")
                 video_id = upload_one(
                     db, key, youtube, clip, manifest["title"], shorts_description_with_blog(caption),
-                    shared_store=shared, privacy_status="public" if public else "private", channel_id=account.channel_id,
+                    shared_store=shared, privacy_status="public" if public and not publish_at else "private",
+                    channel_id=account.channel_id, publish_at=publish_at,
                 )["video_id"]
             if cover_bytes is None:
                 return video_id

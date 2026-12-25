@@ -297,6 +297,16 @@ class OAuthTokenVault:
             rows[platform] = record
             self._save(rows)
 
+    def save_buffer_connection(self, key: str, channel: dict) -> None:
+        with self._lock:
+            rows = self._load()
+            rows["buffer_tiktok"] = {"key": key, "channel": channel}
+            self._save(rows)
+
+    def read_buffer_connection(self):
+        with self._lock:
+            return self._load().get("buffer_tiktok")
+
     def get(self, platform: str) -> dict[str, object] | None:
         if platform not in PROVIDERS:
             return None

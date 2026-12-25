@@ -30,20 +30,21 @@ class BufferTikTokTests(TestCase):
                       "tiktok_direct": {"buffer": True, "privacy_level": "PUBLIC_TO_EVERYONE", "is_aigc": False}}
 
     def test_connection_verifies_channel_and_encrypts_key(self):
-        with patch.object(buffer_tiktok, "_request", side_effect=self.responses) as request:
-            self.assertEqual(buffer_tiktok.connect(self.store, self.token, "@example"), self.channel)
-        self.assertEqual(request.call_count, 2)
-        encrypted = self.store.write_buffer_connection.call_args.args[0]
-        self.assertNotIn(self.token, encrypted)
-        self.store.read_buffer_connection.return_value = encrypted
-        client, channel = buffer_tiktok.connection(self.store)
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {"TAK_AUTO_DATA_BACKEND": "file"}), \
+                patch.object(buffer_tiktok, "_request", side_effect=self.responses) as request:
+            path = Path(directory)
+            self.assertEqual(buffer_tiktok.connect(path, self.token, "@example"), self.channel)
+            self.assertEqual(request.call_count, 2)
+            encrypted = (path / buffer_tiktok.TOKEN_FILE_NAME).read_bytes()
+            self.assertNotIn(self.token.encode(), encrypted)
+            client, channel = buffer_tiktok.connection(path)
         self.assertEqual((client.key, channel), (self.token, self.channel))
 
     def test_wrong_channel_never_replaces_connection(self):
         with patch.object(buffer_tiktok, "_request", side_effect=self.responses):
             with self.assertRaises(buffer_tiktok.BufferError):
                 buffer_tiktok.connect(self.store, self.token, "@another")
-        self.store.write_buffer_connection.assert_not_called()
+        self.store.save_buffer_connection.assert_not_called()
 
     def test_manual_duplicate_is_blocked_before_upload(self):
         self.store.read_upload.return_value = {"video_id": "existing"}
@@ -54,6 +55,24 @@ class BufferTikTokTests(TestCase):
         self.assertEqual(result["tiktok"]["state"], "manual")
         client.publish.assert_not_called()
         self.store.claim_upload.assert_not_called()
+
+    def test_scheduled_post_checks_returned_time_and_never_falls_back_to_immediate(self):
+        client = buffer_tiktok.BufferTikTok(self.token)
+        when = "2099-01-15T00:07:00Z"
+        post = {"id": "receipt", "channelId": "channel-1", "channelService": "tiktok",
+                "schedulingType": "automatic", "status": "scheduled", "dueAt": "2099-01-15T00:07:00.000Z"}
+        with patch.object(client, "channel", return_value=self.channel), \
+                patch.object(client, "upload", return_value="asset"), \
+                patch.object(client, "query", side_effect=[
+                    {"createPost": {"__typename": "PostActionSuccess", "post": {"id": "receipt"}}},
+                    {"post": post}, {"post": {**post, "dueAt": "2099-01-15T00:08:00Z"}},
+                ]) as query:
+            result = client.publish(Path("clip.mp4"), self.channel, "소개", ai=False,
+                                    on_initialized=Mock(), publish_at=when)
+            self.assertEqual(result["state"], "scheduled")
+            body = query.call_args_list[0].kwargs["input"]
+            self.assertEqual((body["mode"], body["dueAt"]), ("customScheduled", when))
+            self.assertEqual(client.status("receipt", self.channel, publish_at=when)["state"], "check_provider")
 
     def test_immediate_post_reserves_receipt_and_status_only_never_reposts(self):
         post = {"id": "receipt", "channelId": "channel-1", "channelService": "tiktok",

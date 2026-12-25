@@ -60,6 +60,23 @@ class NoNetworkMixin:
 
 
 class VideoStatusTests(NoNetworkMixin, unittest.TestCase):
+    def test_scheduled_upload_is_private_and_preserves_publish_at(self):
+        when = "2099-01-15T00:07:00Z"
+        response = _status_response("succeeded")
+        response["items"][0]["status"]["publishAt"] = when
+        from dataclasses import replace
+        client = replace(_client([response]), upload_transport=mock.Mock(return_value={"id": "vid1"}))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "clip.mp4"
+            path.write_bytes(b"test")
+            client.upload_short(path, "제목", publish_at=when)
+            with self.assertRaises(ValueError):
+                client.upload_short(path, "제목", privacy_status="public", publish_at=when)
+        client.upload_transport.assert_called_once()
+        status = client.upload_transport.call_args.args[1]["status"]
+        self.assertEqual((status["privacyStatus"], status["publishAt"]), ("private", when))
+        self.assertEqual(client.get_video_status("vid1").publish_at, when)
+
     def test_thumbnail_sets_the_reviewed_image_on_the_existing_id(self):
         with mock.patch("content_engine.youtube_publisher.urlopen",
                         return_value=contextlib.closing(io.BytesIO(b'{"items":[{"default":{}}]}'))) as request:

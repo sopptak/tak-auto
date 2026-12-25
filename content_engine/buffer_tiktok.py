@@ -6,9 +6,8 @@ from pathlib import Path
 import re
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from cryptography.fernet import InvalidToken
-
-from .social_oauth import _fernet
+from .social_oauth import TOKEN_FILE_NAME
+from .social_oauth_storage import open_social_token_vault
 
 
 class BufferError(RuntimeError):
@@ -83,13 +82,18 @@ class BufferTikTok:
             raise BufferError("Buffer에서 영상 처리를 확인할 수 없습니다.")
         return asset["id"]
 
-    def publish(self, clip, channel, caption, *, ai, on_initialized):
+    def publish(self, clip, channel, caption, *, ai, on_initialized, publish_at=""):
         if self.channel(channel["username"]) != channel:
             raise BufferError("Buffer 채널이 변경됐습니다. 다시 연결하세요.")
         asset = self.upload(clip, channel["org"])
         body = {"channelId": channel["channel"], "text": caption, "schedulingType": "automatic",
                 "mode": "shareNow", "assets": [{"video": {"id": asset}}],
                 "metadata": {"tiktok": {"isAiGenerated": ai, "isBrandOrganic": False, "isBrandedContent": False}}}
+        if publish_at:
+            from datetime import datetime, timezone
+            if datetime.fromisoformat(publish_at.replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+                raise BufferError("예약 시간이 지났습니다. 다시 검토하세요.")
+            body.update(mode="customScheduled", dueAt=publish_at)
         result = self.query("""mutation($input: CreatePostInput!) {
             createPost(input: $input) {
                 __typename
@@ -101,11 +105,11 @@ class BufferTikTok:
             raise BufferError("Buffer 게시 접수를 확인할 수 없습니다.")
         post_id = result["post"]["id"]
         on_initialized(post_id)
-        return self.status(post_id, channel)
+        return self.status(post_id, channel, publish_at=publish_at)
 
-    def status(self, post_id, channel):
+    def status(self, post_id, channel, *, publish_at=""):
         post = self.query("""query($id: PostId!) {
-            post(input: {id: $id}) { id channelId channelService schedulingType status externalLink }
+            post(input: {id: $id}) { id channelId channelService schedulingType status externalLink dueAt }
         }""", id=post_id)["post"]
         if (post["id"] != post_id or post["channelId"] != channel["channel"]
                 or post["channelService"] != "tiktok" or post["schedulingType"] != "automatic"):
@@ -113,6 +117,13 @@ class BufferTikTok:
         state = {"sent": "posted", "error": "failed", "sending": "processing",
                  "scheduled": "processing"}.get(post["status"], "check_provider")
         row = {"id": post_id, "state": state, "direct": True}
+        if publish_at and post["status"] == "scheduled":
+            from datetime import datetime
+            due = str(post.get("dueAt") or "").replace("Z", "+00:00")
+            if due and datetime.fromisoformat(due) == datetime.fromisoformat(publish_at.replace("Z", "+00:00")):
+                row["state"] = "scheduled"
+            else:
+                row["state"] = "check_provider"
         link = post.get("externalLink") or ""
         if state == "posted" and re.fullmatch(r"https://www\.tiktok\.com/@" + re.escape(channel["username"])
                                               + r"/video/\d+/?", link, re.I):
@@ -120,22 +131,22 @@ class BufferTikTok:
         return row
 
 
-def connect(store, key, username):
+def _vault(data_dir):
+    return open_social_token_vault(data_dir / TOKEN_FILE_NAME, os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
+
+
+def connect(data_dir, key, username):
     client = BufferTikTok(key)
     channel = client.channel(username)
-    cipher = _fernet(os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
-    encrypted = cipher.encrypt(json.dumps({"key": key, "channel": channel}).encode()).decode()
-    store.write_buffer_connection(encrypted)
+    _vault(data_dir).save_buffer_connection(key, channel)
     return channel
 
 
-def connection(store):
-    encrypted = store.read_buffer_connection()
-    if not encrypted:
+def connection(data_dir):
+    record = _vault(data_dir).read_buffer_connection()
+    if not record:
         return None, None
-    cipher = _fernet(os.getenv("TAK_AUTO_OAUTH_ENCRYPTION_KEY", ""))
     try:
-        record = json.loads(cipher.decrypt(encrypted.encode()))
         return BufferTikTok(record["key"]), record["channel"]
-    except (InvalidToken, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         raise BufferError("Buffer 연결을 다시 확인하세요.") from None

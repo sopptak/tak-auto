@@ -262,6 +262,7 @@ class YouTubeVideoStatus:
     published_at: str = ""
     # 6-43: 처리/업로드 실패 사유(processingDetails.processingFailureReason, status.failureReason/rejectionReason)
     failure_reason: str = ""
+    publish_at: str = ""
 
     @classmethod
     def from_response(cls, video_id: str, data: Mapping[str, object]) -> "YouTubeVideoStatus":
@@ -281,6 +282,7 @@ class YouTubeVideoStatus:
             upload_status=str(status.get("uploadStatus", "")),
             processing_status=str(processing.get("processingStatus", "")),
             published_at=str(snippet.get("publishedAt", "")),
+            publish_at=str(status.get("publishAt", "")),
             failure_reason=str(
                 processing.get("processingFailureReason") or status.get("failureReason") or status.get("rejectionReason") or ""
             ),
@@ -461,6 +463,8 @@ class YouTubeClient:
             raise YouTubeAPIError("YouTube에 공개할 수 있는 영상 상태가 아닙니다.")
         if status.get("privacyStatus") == "public":
             return video_id
+        if status.get("publishAt"):
+            raise YouTubeAPIError("예약된 영상입니다. YouTube Studio에서 예약 시간을 확인하세요.")
         fields = ("embeddable", "publicStatsViewable", "license", "selfDeclaredMadeForKids",
                   "containsSyntheticMedia")
         payload = {"id": video_id, "status": {key: status[key] for key in fields if key in status}}
@@ -530,6 +534,7 @@ class YouTubeClient:
         tags: Sequence[str] | None = None,
         privacy_status: str = "private",
         category_id: str = DEFAULT_CATEGORY_ID,
+        publish_at: str = "",
     ) -> YouTubeUploadResult:
         """9:16 MP4 Shorts 영상 1건을 업로드한다.
 
@@ -569,6 +574,12 @@ class YouTubeClient:
             },
         }
 
+        if publish_at:
+            from datetime import datetime, timedelta, timezone
+            when = datetime.fromisoformat(publish_at.replace("Z", "+00:00"))
+            if privacy_status != "private" or when.tzinfo is None or when <= datetime.now(timezone.utc) + timedelta(minutes=5):
+                raise ValueError("YouTube 예약 게시에는 비공개 영상과 미래의 게시 시간이 필요합니다.")
+            metadata["status"]["publishAt"] = publish_at
         access_token = self._get_access_token()
         response = self.upload_transport(access_token, metadata, path, self.timeout_seconds)
 

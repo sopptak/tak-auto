@@ -1,6 +1,7 @@
 """Review receipts and an approval-only dispatch for a registered short video."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from hashlib import sha256
 import os
 import re
@@ -54,7 +55,7 @@ def review_targets(connections):
     return targets
 
 
-def tiktok_review(asset, account, *, data_dir, store=None):
+def tiktok_review(asset, account, *, data_dir):
     from mutagen.mp4 import MP4
     from mutagen import MutagenError
 
@@ -65,7 +66,7 @@ def tiktok_review(asset, account, *, data_dir, store=None):
     except (MutagenError, OSError, ValueError):
         raise ValueError("TikTok 게시용 MP4의 재생 시간을 확인하세요.") from None
     if account.get("buffer"):
-        client, channel = buffer_tiktok.connection(store)
+        client, channel = buffer_tiktok.connection(data_dir)
         if not client or channel != account["buffer"] or client.channel(channel["username"]) != channel:
             raise ValueError("Buffer의 TikTok 계정을 다시 연결하세요.")
         if not 3 <= duration <= 600 or asset.path.stat().st_size > 100_000_000:
@@ -122,10 +123,10 @@ def check_tiktok_direct(draft, store, *, data_dir):
     if bool(previous.get("buffer_post")) != bool(draft["tiktok_direct"].get("buffer")):
         raise ValueError("기존 접수의 게시 경로가 다릅니다. 기존 서비스에서 상태를 확인하세요.")
     if draft["tiktok_direct"].get("buffer"):
-        client, channel = buffer_tiktok.connection(store)
+        client, channel = buffer_tiktok.connection(data_dir)
         if not client or channel != draft["accounts"]["tiktok"]["buffer"]:
             raise ValueError("Buffer 채널을 다시 확인하세요.")
-        result = client.status(request_id, channel)
+        result = client.status(request_id, channel, publish_at=draft.get("publish_at", ""))
         if result["state"] == "posted":
             store.complete_upload(key, request_id)
         return result
@@ -139,8 +140,20 @@ def check_tiktok_direct(draft, store, *, data_dir):
     return {"state": state, "id": request_id, "reason": result.reason, "direct": True}
 
 
+def schedule_time(value):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", value):
+        raise ValueError("예약 날짜와 시간을 한국 시간으로 입력하세요.")
+    try:
+        stamp = datetime.fromisoformat(value).replace(tzinfo=ZoneInfo("Asia/Seoul"))
+    except ValueError:
+        raise ValueError("예약 날짜와 시간을 확인하세요.") from None
+    if stamp <= datetime.now(timezone.utc) + timedelta(minutes=5):
+        raise ValueError("예약 시각은 지금보다 5분 이상 뒤로 지정하세요.")
+    return stamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id="",
-                   cover_id="", direct=None, manual_url=""):
+                   cover_id="", direct=None, manual_url="", scheduled_local=""):
     if mode in {"public", "daily_public"}:
         include_tiktok = mode == "public" and "tiktok" in selected
         selected = [*PUBLIC_PLATFORMS, *(("tiktok",) if include_tiktok else ())]
@@ -176,6 +189,12 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
     draft.pop("video")
     draft["accounts"] = approved
     draft["mode"] = mode
+    if scheduled_local:
+        if (mode != "public_selected" or not set(selected) <= {"youtube", "tiktok"}
+                or ("tiktok" in selected and not (direct or {}).get("buffer"))):
+            raise ValueError("예약 게시에는 YouTube와 Buffer로 연결된 TikTok만 선택하세요.")
+        draft["publish_at"] = schedule_time(scheduled_local)
+        draft["scheduled_local"] = scheduled_local
     if mode == "tiktok_record":
         draft["manual_url"] = manual_url.rstrip("/")
     if direct and "tiktok" in approved:
@@ -356,6 +375,8 @@ def _verify_tiktok_replacement(draft, store, *, data_dir):
 
 
 def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
+    if draft.get("publish_at") and schedule_time(draft["scheduled_local"]) != draft["publish_at"]:
+        raise ValueError("예약 시간이 변경됐습니다. 다시 검토하세요.")
     # Production uses the same persistent database as the private YouTube flow.
     if instagram_retry and (draft.get("mode") != "public_selected" or set(draft["targets"]) != {"instagram"}):
         raise ValueError("Instagram만 선택해 다시 검토해 주세요.")
@@ -370,7 +391,7 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
         store.record_upload_request(_upload_key(draft, "tiktok"), request_id, encrypted_url, tiktok_lease)
 
     public = draft.get("mode") in PUBLIC_MODES
-    calls = destinations(draft, clip, store, approved_web_review=True, data_dir=data_dir,
+    calls = destinations(draft, clip, None, approved_web_review=True, data_dir=data_dir,
                          tiktok_initialized=record_tiktok_request, public=public)
 
     def unpack_result(result):
@@ -404,6 +425,8 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                 previous = None
         if previous is not None:
             saved_id = previous.get("video_id")
+            if platform == "youtube" and saved_id and draft.get("publish_at"):
+                return {"state": "already_sent", "id": saved_id, "message": "기존 영상의 예약은 YouTube Studio에서 확인하세요."}
             if public and platform == "youtube" and saved_id:
                 try:
                     result = call(saved_id)
@@ -436,6 +459,8 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                 if direct.get("buffer"):
                     if result["state"] == "posted":
                         store.complete_upload(key, result["id"])
+                    if result["state"] == "scheduled":
+                        result["message"] = draft["scheduled_local"].replace("T", " ") + " 한국 시간"
                     return result
                 store.complete_upload(key, result.post_id or result.publish_id)
                 return {"state": "posted", "id": result.post_id or result.publish_id}
@@ -470,6 +495,8 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
         else:
             result = unpack_result(remote_id)
             store.complete_upload(key, result["id"])
+            if platform == "youtube" and draft.get("publish_at"):
+                return {"state": "scheduled", **result, "message": draft["scheduled_local"].replace("T", " ") + " 한국 시간"}
             return {"state": "inbox_draft" if platform == "tiktok" else "sent",
                     **result, "mode": MODES[platform]}
         finally:

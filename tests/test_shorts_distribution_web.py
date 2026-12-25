@@ -323,6 +323,24 @@ class DistributionWebTests(TestCase):
             store.record_manual_tiktok.assert_called_once_with(manual_tiktok_key(digest(self.asset.path)), url.split("/")[-1])
             self.assertIn("중복 전송 차단", handler._shorts_distribution_response.call_args.args[0])
 
+    def test_schedule_uses_korean_time_and_rejects_unsupported_channel(self):
+        from content_engine.shorts_distribution_page import confirmation
+        data = dict(mode="public_selected", scheduled_local="2099-01-15T09:07")
+        draft, ticket = prepare_review(self.asset, ["youtube"], self.targets, "제목", "", b"x" * 32, **data)
+        self.assertEqual(draft["publish_at"], "2099-01-15T00:07:00Z")
+        self.assertIn("2099-01-15 09:07 한국 시간", confirmation(draft, ticket, "csrf"))
+        with self.assertRaises(ValueError):
+            prepare_review(self.asset, ["youtube", "threads"], self.targets, "제목", "", b"x" * 32, **data)
+        with self.assertRaises(ValueError):
+            prepare_review(self.asset, ["youtube"], self.targets, "제목", "", b"x" * 32,
+                           mode="public_selected", scheduled_local="2000-01-01T09:07")
+        store = Mock()
+        store.claim_upload.return_value = {"video_id": "old"}
+        send = Mock()
+        with patch("content_engine.shorts_distribution.destinations", return_value={"youtube": send}):
+            dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+        send.assert_not_called()
+
     def test_legacy_tiktok_approval_ticket_cannot_send(self):
         _, ticket = prepare_review(self.asset, ["tiktok"], self.targets, "제목", "", web._LOCAL_CSRF_TOKEN.encode())
         handler = self.handler(ticket=ticket, confirm="yes")

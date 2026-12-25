@@ -45,22 +45,13 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
     def read_connection(self):
         return self._read_state("connection")
 
-    def read_buffer_connection(self):
-        return self._read_state("buffer_tiktok")
-
-    def write_buffer_connection(self, encrypted: str):
-        self._write_connection("buffer_tiktok", encrypted)
-
     def write_connection(self, encrypted: str):
-        self._write_connection("connection", encrypted)
-
-    def _write_connection(self, key: str, encrypted: str):
         with self._connection() as connection:
             connection.execute(
                 """insert into tak_auto_private.youtube_shorts_state (key, payload)
-                   values (%s, to_jsonb(%s::text))
+                   values ('connection', to_jsonb(%s::text))
                    on conflict (key) do update set payload = excluded.payload, updated_at = now()""",
-                (key, encrypted),
+                (encrypted,),
             )
 
     def claim_upload(self, key: str):

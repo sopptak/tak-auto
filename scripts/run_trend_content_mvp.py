@@ -3651,7 +3651,7 @@ def create_handler():
             targets = review_targets(connections)
             configs = {key: row for key, row in targets.items() if key in PUBLIC_PLATFORMS or row.get("direct")}
             try:
-                _, channel = buffer_tiktok.connection(_youtube_channel_vault().store)
+                _, channel = buffer_tiktok.connection(DATA_DIR)
             except (buffer_tiktok.BufferError, SocialOAuthError, DocumentStoreError, ValueError):
                 channel = None
             if channel:
@@ -3782,7 +3782,7 @@ def create_handler():
                             creator = TikTokClient(token["access_token"], account).creator_info()
                             if username != str(creator.get("creator_username", "")).lower():
                                 raise ValueError("탁자동에 연결한 TikTok 계정과 사용자 이름이 다릅니다.")
-                        channel = buffer_tiktok.connect(_youtube_channel_vault().store, field("buffer_key").strip(), username)
+                        channel = buffer_tiktok.connect(DATA_DIR, field("buffer_key").strip(), username)
                         self._shorts_distribution_selection("TikTok @" + channel["username"] + " · Buffer 연결 완료")
                         return
                     if mode == "daily_public":
@@ -3805,12 +3805,14 @@ def create_handler():
                     if mode == "public_selected" and "tiktok" in selected:
                         if _youtube_channel_vault().store.read_upload(manual_tiktok_key(digest(asset.path))):
                             raise ValueError("이미 TikTok에 등록된 영상입니다. TikTok을 선택 해제하세요.")
-                        direct = tiktok_review(asset, configs.get("tiktok", {}), data_dir=DATA_DIR,
-                                               store=_youtube_channel_vault().store)
+                        direct = tiktok_review(asset, configs.get("tiktok", {}), data_dir=DATA_DIR)
+                    if len(form.get("scheduled_local", [])) > 1:
+                        raise ValueError("예약 시간은 하나만 선택하세요.")
                     draft, ticket = prepare_review(
                         asset, selected, configs, field("title").strip(),
                         field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=mode, cover_id=verified_cover(asset),
                         direct=direct, manual_url=field("manual_url").strip(),
+                        scheduled_local=field("scheduled_local"),
                     )
                     self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                     return
@@ -3846,9 +3848,11 @@ def create_handler():
                         results = dispatch_review(draft, clip, store, data_dir=DATA_DIR,
                                                   instagram_retry=field("mode") == "retry_instagram")
                 self._shorts_distribution_response(receipt(results, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
+            except DocumentStoreError:
+                self._shorts_distribution_selection("클라우드에 연결 또는 게시 기록을 저장하지 못했습니다. 저장소 상태를 확인하세요.", 503)
             except (MediaAssetError, ValueError, buffer_tiktok.BufferError) as error:
                 self._shorts_distribution_selection(str(error), 400)
-            except (DocumentStoreError, SocialOAuthError, RuntimeError, OSError):
+            except (SocialOAuthError, RuntimeError, OSError):
                 self._shorts_distribution_selection("전송 환경 또는 결과를 확인할 수 없습니다. 재전송 전 각 계정을 확인하세요.", 503)
 
         def _handle_scheduled_news_status(self):
