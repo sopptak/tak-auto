@@ -84,6 +84,28 @@ def chunks(body, limit=1300):
     return output
 
 
+def section_plan(title, body):
+    """Private editorial markers are displayed, never synthesized."""
+    image_key = None
+    paragraphs = []
+    for block in re.split(r"\n\s*\n", body.strip()):
+        image = re.fullmatch(r"<!-- image: ([a-z_]+) -->", block.strip())
+        if image:
+            if image_key is not None:
+                raise ValueError("Duplicate chapter image")
+            image_key = image.group(1)
+            continue
+        match = re.match(r"<!-- summary: ([^\n]+?) -->\s*\n", block)
+        summary = match.group(1) if match else title
+        prose = block[match.end():].strip() if match else block.strip()
+        if not prose or "<!--" in prose:
+            raise ValueError("Invalid editorial annotation")
+        paragraphs.append((summary, prose))
+    if not paragraphs:
+        raise ValueError("No paragraphs")
+    return image_key, paragraphs
+
+
 def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", *map(str, args)],
                    check=True, capture_output=True, timeout=600)
@@ -120,7 +142,7 @@ def caption_rows(text, boundaries, duration):
     font_path = "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc"
     if os.name == "nt":
         font_path = "C:/Windows/Fonts/NotoSerifKR-VF.ttf"
-    font = ImageFont.truetype(font_path, 72, index=0 if os.name == "nt" else 1)
+    font = ImageFont.truetype(font_path, 58, index=0 if os.name == "nt" else 1)
     words = []
     cursor = 0
     for event in boundaries:
@@ -151,35 +173,49 @@ def caption_rows(text, boundaries, duration):
     if cursor and len(source) - cursor <= 10:
         a,b,last = words[-1]; words[-1] = (a,b,last + source[cursor:])
 
-    def wrap(s):
-        out, line = [], ""
-        for word in s.strip().split():
-            joined = (line + " " + word).strip()
-            if line and font.getlength(joined) > 1000:
-                out.append(line); line = word
+    def wrap(tokens):
+        result, line, lines = [], "", 1
+        for a,b,piece in tokens:
+            piece = re.sub(r"\s+", " ", piece)
+            if not line:
+                piece = piece.lstrip()
+            if line and font.getlength(line + piece) > 980:
+                lines += 1
+                line = piece.lstrip()
+                result.append((a,b,line,True))
             else:
-                line = joined
-        if line:
-            out.append(line)
-        return out
+                line += piece
+                result.append((a,b,piece,False))
+        return lines, result
 
     groups = []
-    phrase = ""; start = end = 0.0
-    for a,b,piece in words:
-        candidate = phrase + piece
-        if phrase and (len(wrap(candidate)) > 2 or b-start > 5.5 or (re.search(r"[.!?。！？]\s*$", phrase) and end-start > 1.0)):
-            groups.append((start,end,wrap(phrase)))
-            phrase = ""
-        if not phrase:
-            start = a
-        phrase += piece; end = b
-    if phrase:
-        groups.append((start,end,wrap(phrase)))
+    page = []
+    for word in words:
+        trial = page + [word]
+        lines, _ = wrap(trial)
+        if page and (lines > 4 or word[1]-page[0][0] > 15):
+            groups.append(page)
+            page = [word]
+        else:
+            page = trial
+    if page:
+        groups.append(page)
     result = []
-    for i,(a,b,lines) in enumerate(groups):
-        stop = min(duration, groups[i+1][0] if i+1 < len(groups) else b+.28)
-        if stop > a and lines:
-            result.append((a,stop,lines))
+    for i,group in enumerate(groups):
+        start = group[0][0]
+        stop = min(duration, groups[i+1][0][0] if i+1 < len(groups) else duration)
+        _, wrapped = wrap(group)
+        if stop <= start:
+            continue
+        # All forthcoming words remain ivory; spoken words turn gold in place.
+        # No animation or scrolling apart from the synchronized word colour.
+        pieces = []
+        for j,(a,b,piece,newline) in enumerate(wrapped):
+            next_start = wrapped[j+1][0] if j+1 < len(wrapped) else stop
+            centiseconds = max(1,round((next_start-start)*100)-round((a-start)*100))
+            prefix = r"\N" if newline else ""
+            pieces.append(prefix + "{\\k%d}" % centiseconds + ass_safe(piece))
+        result.append((start,stop,"".join(pieces)))
     if not result:
         raise ValueError("No caption groups")
     return result
@@ -190,7 +226,11 @@ def ass_time(seconds):
     return f"{cs//360000}:{cs//6000%60:02}:{cs//100%60:02}.{cs%100:02}"
 
 
-def write_ass(path, cues):
+def ass_safe(s):
+    return s.replace("\\", "").replace("{", "(").replace("}", ")")
+
+
+def write_ass(path, cues, summaries):
     # A different original layout, using a readable serif and real archival picture.
     header = """[Script Info]
 ScriptType: v4.00+
@@ -201,22 +241,41 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Narration,Noto Serif CJK KR,72,&H00EBF9FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,4,95,840,0,1
+Style: Narration,Noto Serif CJK KR,58,&H0061D2FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,4,95,840,0,1
+Style: Summary,Noto Sans CJK KR,40,&H00B1D5F3,&H00B1D5F3,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,7,95,840,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = []
     for a,b,phrase in cues:
-        # Prevent source punctuation from becoming ASS markup.
-        safe = r"\N".join(s.replace("\\", "").replace("{", "(").replace("}", ")") for s in phrase)
-        lines.append(f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{{\\an4\\pos(95,520)}}{safe}")
+        lines.append(f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{{\\an4\\pos(95,590)}}{phrase}")
+    from PIL import ImageFont
+    p = "C:/Windows/Fonts/NotoSansKR-VF.ttf" if os.name == "nt" else "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+    font = ImageFont.truetype(p, 40, index=0 if os.name=="nt" else 1)
+    for a,b,summary in summaries:
+        wrapped, line = [], ""
+        for word in summary.split():
+            trial = (line+" "+word).strip()
+            if line and font.getlength(trial)>980:
+                wrapped.append(line); line=word
+            else: line=trial
+        if line: wrapped.append(line)
+        if len(wrapped)>2:
+            raise ValueError("Paragraph summary too long")
+        safe = r"\N".join(ass_safe(s) for s in wrapped)
+        lines.append(f"Dialogue: 1,{ass_time(a)},{ass_time(b)},Summary,,0,0,0,,{{\\an7\\pos(95,205)}}{safe}")
     path.write_text(header+"\n".join(lines)+"\n",encoding="utf-8")
 
 
-def backdrop(path, item):
+def backdrop(path, item, key=None):
     from PIL import Image, ImageDraw, ImageFont
-    if "쇼펜하우어" in item["script"]:
+    if key and key != "schopenhauer":
+        assets = json.loads((Path(__file__).parent / "assets" / "topic_backdrops.json").read_text(encoding="ascii"))
+        if key not in assets:
+            raise ValueError("Unknown licensed chapter image")
+        path.write_bytes(base64.b64decode(assets[key],validate=True))
+    elif key == "schopenhauer" or "쇼펜하우어" in item["script"]:
         # Johann Schäfer, 1859; Artistosteles, CC0 colorization (2019).
         # https://commons.wikimedia.org/wiki/File:Arthur_Schopenhauer_colorized.png
         asset = Path(__file__).parent / "assets" / "schopenhauer_backdrop.b64"
@@ -272,44 +331,54 @@ def merge_pcm(files, output, pause):
 
 
 async def narration(root, sections, rate):
-    durations, chapter_wavs, chapter_cues = [], [], []
-    for i, (_, body) in enumerate(sections):
-        parts, cues, offset = [], [], 0.0
-        for j, chunk in enumerate(chunks(body)):
-            mp3, wav = root / f"part-{i}-{j}.mp3", root / f"part-{i}-{j}.wav"
-            boundaries = await speak(chunk, mp3, rate)
-            ffmpeg("-i", mp3, "-ac", "1", "-ar", SAMPLE_RATE, "-c:a", "pcm_s16le", wav)
-            with wave.open(str(wav),"rb") as wf:
-                seconds = wf.getnframes()/wf.getframerate()
-            cues.extend((a+offset,b+offset,lines) for a,b,lines in caption_rows(chunk,boundaries,seconds))
-            offset += seconds + .35
-            mp3.unlink(); parts.append(wav)
+    durations, chapter_wavs, chapter_cues, chapter_summaries = [], [], [], []
+    for i, (title, body) in enumerate(sections):
+        parts, cues, summaries, offset = [], [], [], 0.0
+        _, paragraphs = section_plan(title,body)
+        for j, (summary, prose) in enumerate(paragraphs):
+            paragraph_start = offset
+            for k, chunk in enumerate(chunks(prose)):
+                mp3, wav = root / f"part-{i}-{j}-{k}.mp3", root / f"part-{i}-{j}-{k}.wav"
+                boundaries = await speak(chunk, mp3, rate)
+                ffmpeg("-i", mp3, "-ac", "1", "-ar", SAMPLE_RATE, "-c:a", "pcm_s16le", wav)
+                with wave.open(str(wav),"rb") as wf:
+                    seconds = wf.getnframes()/wf.getframerate()
+                cues.extend((a+offset,b+offset,lines) for a,b,lines in caption_rows(chunk,boundaries,seconds))
+                offset += seconds + .35
+                mp3.unlink(); parts.append(wav)
+            summaries.append((paragraph_start,offset,summary))
         path = root / f"chapter-{i}.wav"
         duration = merge_pcm(parts, path, .35)
         for p in parts: p.unlink()
         chapter_wavs.append(path); durations.append(duration); chapter_cues.append(cues)
+        chapter_summaries.append(summaries)
         print(f"Narrated chapter {i+1}/{len(sections)}, {duration:.1f}s", flush=True)
-    return durations, chapter_wavs, chapter_cues
+    return durations, chapter_wavs, chapter_cues, chapter_summaries
 
 
 async def render(root, item):
     sections = split_script(item["script"])
     rate = RATE
-    durations, wavs, captions = await narration(root, sections, rate)
+    durations, wavs, captions, summaries = await narration(root, sections, rate)
     if sum(durations) + .7 * (len(sections) - 1) < 1800:
         rate = "-22%"
         print("Adjusting narration rate for requested minimum duration", flush=True)
-        durations, wavs, captions = await narration(root, sections, rate)
+        durations, wavs, captions, summaries = await narration(root, sections, rate)
     total = sum(durations) + .7 * (len(sections) - 1)
     if not 1800 <= total <= 3600:
         raise ValueError(f"Narration duration outside target: {total:.1f}s")
-    bg = root / "backdrop.jpg"
-    backdrop(bg,item)
+    # Budget a single new revision without removing previous private videos.
+    maxrate = max(24,min(105,int((46*1024*1024*8/total-64000-3000)/1000)))
     for i, duration in enumerate(durations):
         ass, mp4 = root / f"captions-{i}.ass", root / f"clip-{i}.mp4"
-        write_ass(ass,captions[i])
+        bg = root / f"backdrop-{i}.jpg"
+        key, _ = section_plan(*sections[i])
+        backdrop(bg,item,key)
         extra = .7 if i < len(sections) - 1 else 0
-        ffmpeg("-loop", "1", "-framerate", "12", "-i", bg, "-vf", f"ass={ass}", "-t", f"{duration+extra:.6f}", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage", "-crf", "29", "-g", "120", "-pix_fmt", "yuv420p", "-an", mp4)
+        last_a,_,last_summary = summaries[i][-1]
+        summaries[i][-1] = (last_a,duration+extra,last_summary)
+        write_ass(ass,captions[i],summaries[i])
+        ffmpeg("-loop", "1", "-framerate", "12", "-i", bg, "-vf", f"ass={ass}", "-t", f"{duration+extra:.6f}", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage", "-crf", "29", "-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate*2}k", "-g", "240", "-pix_fmt", "yuv420p", "-an", mp4)
         print(f"Rendered chapter visual {i+1}/{len(sections)}", flush=True)
     audio = root / "narration.wav"; merge_pcm(wavs, audio, .7)
     concat = root / "concat.txt"
