@@ -14,6 +14,7 @@ RESULT_LABELS = {
     "manual": "기존 수동 게시 기록 · 중복 전송 차단", "posted": "게시 완료",
     "scheduled": "예약 확인",
     "no_attempt": "이 영상의 접수 기록 없음",
+    "ready_to_publish": "영상 처리 완료 · 기존 접수로 게시 가능",
 }
 
 

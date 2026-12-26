@@ -265,6 +265,32 @@ class DistributionWebTests(TestCase):
         self.assertIn("접수 기록 없음", html)
         self.assertIn("timeout", html)
 
+    def test_interrupted_receipts_check_original_video_and_container_without_posting(self):
+        from content_engine.shorts_distribution import read_receipts
+        store = Mock()
+        store.read_upload.side_effect = [
+            {"status": "uploading"}, {"video_id": "yt-id"}, {"status": "uploading"},
+            {"status": "uploading", "instagram_container": "12345"},
+        ]
+        self.targets.pop("tiktok")
+        youtube = Mock()
+        youtube.get_video_status.return_value = SimpleNamespace(found=True, privacy_status="public",
+                                                                upload_status="processed")
+        instagram = Mock(instagram_user_id="ig")
+        instagram.reel_status.return_value = "FINISHED"
+        with patch("content_engine.shorts_distribution.upload_client", return_value=(youtube, store)), \
+                patch("content_engine.shorts_distribution.InstagramClient.from_environment_or_oauth",
+                      return_value=instagram):
+            result = read_receipts(self.asset, self.targets, store)
+        self.assertEqual(result["youtube"], {"state": "already_public", "id": "yt-id"})
+        self.assertEqual(result["instagram"], {"state": "ready_to_publish", "id": "12345"})
+        self.assertEqual(result["threads"]["state"], "check_provider")
+        self.assertIn("전송 시작", result["threads"]["message"])
+        instagram.reel_status.assert_called_once_with("12345")
+        instagram.publish_reel.assert_not_called()
+        youtube.upload_short.assert_not_called()
+        store.claim_upload.assert_not_called()
+
     def test_threads_error_keeps_instagram_result_and_does_not_leak_details(self):
         from content_engine.threads_publisher import ThreadsAPIError
         draft, _ = prepare_review(self.asset, ["threads", "instagram"], self.targets, "제목", "", b"x" * 32,

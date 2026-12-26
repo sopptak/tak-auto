@@ -3935,7 +3935,7 @@ def create_handler():
                     mode = field("mode") or "selected"
                     if mode == "check_receipts":
                         asset = _media_asset_store().get_asset(field("asset"))
-                        results = read_receipts(asset, configs, _youtube_channel_vault().store)
+                        results = read_receipts(asset, configs, _youtube_channel_vault().store, data_dir=DATA_DIR)
                         self._shorts_distribution_response(receipt(results, filename=asset.filename))
                         return
                     if mode == "buffer_connect":

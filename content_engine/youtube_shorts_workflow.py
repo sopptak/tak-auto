@@ -82,6 +82,8 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
                    where key = %s and payload->>'status' = 'uploading'
                      and not (payload ? 'video_id' or payload ? 'request_id')
                      and ((payload = '{"status":"uploading"}'::jsonb and updated_at < now() - interval '10 minutes')
+                          or (payload ? 'instagram_container' and payload - 'instagram_container' = '{"status":"uploading"}'::jsonb
+                              and updated_at < now() - interval '10 minutes')
                           or payload->>'instagram_retryable' = 'true')
                    returning payload""", (self._upload_db_key(key),),
             ).fetchone()

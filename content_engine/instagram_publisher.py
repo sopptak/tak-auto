@@ -183,6 +183,15 @@ class InstagramClient:
         except InstagramAPIError as error:
             raise InstagramAPIError("Instagram 요청 실패", stage=stage, code=error.code or "response") from None
 
+    def _reel_status_response(self, container_id: str):
+        return self._reel_request("영상 처리", "GET", f"{self._base}/{container_id}",
+                                  fields={"fields": "status_code,status"})
+
+    def reel_status(self, container_id: str) -> str:
+        if not re.fullmatch(r"[0-9]+", container_id):
+            raise ValueError("Instagram 릴스 접수 ID가 올바르지 않습니다.")
+        return str(self._reel_status_response(container_id).get("status_code") or "").upper()
+
     def publish_reel(self, *, video_url: str, caption: str, share_to_feed: bool = True, cover_url: str = "",
                      poll_attempts: int = 12, poll_interval_seconds: float = 10.0,
                      container_id: str = "", on_container: Callable[[str], None] | None = None) -> InstagramPublishResult:
@@ -218,10 +227,7 @@ class InstagramClient:
         # Step 2: wait for Meta to finish fetching/transcoding the video.
         status: Mapping[str, object] = {}
         for attempt in range(poll_attempts):
-            status = self._reel_request(
-                "영상 처리", "GET", f"{self._base}/{container_id}",
-                fields={"fields": "status_code,status"},
-            )
+            status = self._reel_status_response(container_id)
             code = str(status.get("status_code") or "").upper()
             if code == "FINISHED":
                 break

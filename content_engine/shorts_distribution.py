@@ -20,6 +20,7 @@ from . import buffer_tiktok
 from .social_oauth_storage import open_social_token_vault
 from .trend_publishers import InstagramPublishUncertainError
 from .threads_publisher import ThreadsAPIError
+from .instagram_publisher import InstagramClient
 from .publishing_queue import PermanentPublishError
 from .tiktok_publisher import TikTokAPIError, TikTokClient, TikTokPublishRejectedError
 
@@ -251,12 +252,68 @@ def _upload_key(draft, platform):
     return f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
 
 
-def read_receipts(asset, configs, store):
+def _youtube_receipt(identity, store, previous):
+    # The uploader persists the video ID before checking visibility and applying the cover.
+    if not previous.get("video_id"):
+        key = f"fanout-youtube:{identity['targets']['youtube']}:{identity['sha256']}"
+        upload = store.read_upload(key) or {}
+        if upload.get("video_id"):
+            previous = upload
+    video_id = previous.get("video_id")
+    if not video_id:
+        return None
+    row = {"id": video_id, "state": "check_youtube_visibility"}
+    try:
+        client, _ = upload_client()
+        status = client.get_video_status(video_id)
+        if status.found and status.upload_status not in {"failed", "rejected", "deleted"}:
+            if status.privacy_status == "public":
+                row["state"] = "already_public"
+            elif status.publish_at:
+                row.update(state="scheduled", message=status.publish_at)
+    except (ValueError, RuntimeError, OSError):
+        pass
+    return row
+
+
+def _instagram_receipt(previous, account_id):
+    row = {"state": "check_provider", "stage": previous.get("instagram_stage", ""),
+           "reason": previous.get("instagram_code", "")}
+    if previous.get("instagram_retryable"):
+        row["state"] = "failed"
+    container = previous.get("instagram_container")
+    if not container:
+        return row
+    row["id"] = container
+    try:
+        client = InstagramClient.from_environment_or_oauth()
+        if client.instagram_user_id != account_id:
+            return row
+        code = client.reel_status(container)
+        if code == "PUBLISHED":
+            return {"state": "posted", "id": container}
+        if code == "FINISHED":
+            return {"state": "ready_to_publish", "id": container}
+        if code == "IN_PROGRESS":
+            return {"state": "processing", "id": container}
+        if code in {"ERROR", "EXPIRED"}:
+            row.update(state="failed", stage="영상 처리", reason=code)
+    except (ValueError, RuntimeError, OSError):
+        row["message"] = "Instagram 상태 조회 실패 · 기존 접수 보존"
+    return row
+
+
+def read_receipts(asset, configs, store, *, data_dir=None):
     """Look up the existing per-account claims without starting a publish or a retry."""
     identity = {"sha256": digest(asset.path), "targets": {k: account["id"] for k, account in configs.items()}}
     results = {}
     for platform in identity["targets"]:
-        previous = store.read_upload(_upload_key(identity, platform))
+        previous = store.read_upload(_upload_key(identity, platform)) or {}
+        if platform == "youtube":
+            youtube = _youtube_receipt(identity, store, previous)
+            if youtube:
+                results[platform] = youtube
+                continue
         if platform == "tiktok":
             manual = store.read_upload(manual_tiktok_key(identity["sha256"]))
             if manual:
@@ -269,15 +326,22 @@ def read_receipts(asset, configs, store):
         row = {"state": "already_sent" if saved_id else "check_provider",
                "id": saved_id or previous.get("request_id")}
         if not saved_id and platform == "instagram":
-            row.update(stage=previous.get("instagram_stage", ""), reason=previous.get("instagram_code", ""))
-            if previous.get("instagram_retryable"):
-                row["state"] = "failed"
+            row = _instagram_receipt(previous, identity["targets"][platform])
         if not saved_id and platform == "tiktok":
             row["reason"] = previous.get("tiktok_error", "")
             if previous.get("tiktok_failed"):
                 row["state"] = "failed"
+            if previous.get("buffer_post") and row["id"] and data_dir is not None:
+                try:
+                    client, channel = buffer_tiktok.connection(data_dir)
+                    if client and channel == configs[platform].get("buffer"):
+                        row = client.status(row["id"], channel)
+                except (RuntimeError, ValueError, OSError, KeyError):
+                    row["message"] = "Buffer 상태 조회 실패 · 기존 접수 보존"
         if not saved_id and platform == "threads":
             row.update(stage=previous.get("threads_stage", ""), reason=previous.get("threads_code", ""))
+            if not row["stage"]:
+                row["message"] = "전송 시작 기록만 있음 · 게시물 확인 필요"
         results[platform] = row
     return results
 
@@ -497,8 +561,15 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                 existing["direct"] = True
             if platform == "instagram" and not saved_id:
                 existing["resume"] = bool(previous.get("instagram_container"))
+                if existing["resume"]:
+                    existing["id"] = previous["instagram_container"]
+                legacy_container = set(previous) == {"status", "instagram_container"}
                 existing.update(stage=previous.get("instagram_stage", ""), reason=previous.get("instagram_code", ""),
-                                retryable=previous.get("instagram_retryable", previous == {"status": "uploading"}))
+                                retryable=previous.get("instagram_retryable", legacy_container or previous == {"status": "uploading"}))
+            if platform == "threads" and not saved_id:
+                existing.update(stage=previous.get("threads_stage", ""), reason=previous.get("threads_code", ""))
+                if not existing["stage"]:
+                    existing["message"] = "전송 시작 기록만 있음 · 게시물 확인 필요"
             if saved_id and draft.get("cover_id") and platform in {"instagram", "youtube"}:
                 existing["cover"] = "existing"
             return existing
