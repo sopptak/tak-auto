@@ -3414,7 +3414,9 @@ def create_handler():
 
         def do_HEAD(self):
             path = urlparse(self.path).path
-            if path.startswith("/longform-review/video/"):
+            if path.startswith("/longform-review/international-video/"):
+                self._serve_international_video(path)
+            elif path.startswith("/longform-review/video/"):
                 self._serve_longform_video(path)
             elif path.startswith("/media/assets/"):
                 self._serve_media_asset(path.removeprefix("/media/assets/"))
@@ -3429,6 +3431,15 @@ def create_handler():
                 self._respond(json.dumps(_health_payload(local_bind=local_bind)), content_type="application/json; charset=utf-8")
                 return
             request_path = urlparse(self.path).path
+            if request_path == "/internal/longform-international/pending":
+                self._handle_international_render(False)
+                return
+            if request_path == "/longform-review/international":
+                self._international_page()
+                return
+            if request_path.startswith("/longform-review/international-video/"):
+                self._serve_international_video(request_path)
+                return
             if request_path == "/internal/longform/pending":
                 self._handle_longform_render(False)
                 return
@@ -3574,6 +3585,9 @@ def create_handler():
             # use their own asset-store path and do not hold this lock.
             global _AI_PROVIDER_ACTION_IN_FLIGHT
             request_path = urlparse(self.path).path
+            if request_path == "/internal/longform-international/prepare":
+                self._handle_international_render(True)
+                return
             if request_path == "/internal/longform/prepare":
                 self._handle_longform_render(True)
                 return
@@ -3664,6 +3678,115 @@ def create_handler():
                 response({"error": "Invalid render package"}, 400)
             except (DocumentStoreError, OSError):
                 response({"error": "Private render storage unavailable"}, 503)
+
+        def _international_store(self):
+            from content_engine.longform_international import InternationalStore
+            if os.getenv("TAK_AUTO_DATA_BACKEND", "file").strip().lower() != "postgres":
+                raise DocumentStoreError("Private Postgres storage required")
+            return InternationalStore(os.getenv("TAK_AUTO_DATA_DSN", "") or os.getenv("TAK_AUTO_QUEUE_DSN", ""),
+                                      ssl_root_cert=os.getenv("TAK_AUTO_DATA_SSL_ROOT_CERT", "") or os.getenv("TAK_AUTO_QUEUE_SSL_ROOT_CERT", "") or "system")
+
+        def _handle_international_render(self, upload):
+            from content_engine import longform_international as media
+            def response(payload, status=200):
+                self._respond(json.dumps(payload, ensure_ascii=False), status, "application/json; charset=utf-8")
+            self.close_connection = True
+            if not media.authorize(self.headers.get("Authorization", "")):
+                response({"error":"Workflow authorization required"},403)
+                return
+            try:
+                params=parse_qs(urlparse(self.path).query, max_num_fields=4)
+                values=params.get("language", [])
+                if len(values)!=1 or values[0] not in media.LANGS:
+                    raise ValueError("Invalid language")
+                language=values[0]
+                store=self._international_store()
+                if not upload:
+                    response(store.pending(language))
+                    return
+                if self.headers.get("Content-Type")!="application/octet-stream":
+                    response({"error":"Binary upload required"},415)
+                    return
+                self.connection.settimeout(120)
+                meta,video=media.read_upload(self.rfile,_request_body_content_length(self.headers),language)
+                with STATE_MUTATION_LOCK:
+                    result=store.save(meta,video)
+                response(result,200 if result["status"]=="review_ready" else 409)
+            except (ValueError,UnicodeError):
+                response({"error":"Invalid render package"},400)
+            except (DocumentStoreError,OSError):
+                response({"error":"Private render storage unavailable"},503)
+
+        def _international_page(self):
+            if not self._require_auth():
+                return
+            try:
+                items=self._international_store().list_items()
+            except (DocumentStoreError,OSError):
+                self._respond("비공개 영상 저장소에 접근할 수 없습니다.",503,"text/plain; charset=utf-8")
+                return
+            cards=[]
+            for language,episode,revision,title,status,duration,size in items:
+                link=f"/longform-review/international-video/{language}/{episode}/{revision}"
+                buttons=(f'<p><a href="{link}">영상 검수</a> · <a href="{link}?download=1">MP4 다운로드</a></p>'
+                         if status in ("review_ready","published") and size>0 else "")
+                cards.append(f'<section><h2>{escape(language)} · 제{episode}화</h2><p>{escape(title)}</p>'
+                             +f'<p>{escape(status)} · {duration//60}분 {duration%60}초 · {size:,} bytes</p>'+buttons+'</section>')
+            body=''.join(cards) or '<p>등록된 외국어 영상이 없습니다.</p>'
+            html_page='<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>외국어 롱폼 검수</title><style>body{font:16px system-ui;max-width:900px;margin:24px auto;padding:0 20px;color:#172a32;background:#f5f7f8}section{background:white;border:1px solid #dce1e3;border-radius:8px;padding:16px;margin:12px 0}a{color:#244a9f}h2{font-size:19px;margin:0}</style><h1>외국어 롱폼 검수</h1><p><a href="/longform-review">한국어 검수실</a></p>'+body+'</html>'
+            self._respond(html_page,200,"text/html; charset=utf-8")
+
+        def _serve_international_video(self,path):
+            from content_engine import longform_international as intl
+            from content_engine import longform_media as media
+            if not self._require_auth():
+                return
+            try:
+                parts=path.removeprefix("/longform-review/international-video/").split("/")
+                if len(parts)!=3 or parts[0] not in intl.LANGS or any(not p.isascii() or not p.isdecimal() or len(p)>6 for p in parts[1:]):
+                    self._respond("Not found",404,"text/plain")
+                    return
+                language=parts[0]
+                episode,revision=map(int,parts[1:])
+                store=self._international_store()
+                size=store.size(language,episode,revision)
+                if not size:
+                    self._respond("Not found",404,"text/plain")
+                    return
+                try:
+                    start,end,partial=media.byte_range(self.headers.get("Range",""),size)
+                except ValueError:
+                    self.send_response(416)
+                    self.send_header("Content-Range",f"bytes */{size}")
+                    self.send_header("Content-Length","0")
+                    self.end_headers()
+                    return
+                length=end-start+1
+                data=None if self.command=="HEAD" else store.read_range(language,episode,revision,start,length)
+                if self.command!="HEAD" and (data is None or len(data)!=length):
+                    self._respond("Video unavailable",503,"text/plain")
+                    return
+            except (DocumentStoreError,OSError):
+                self._respond("Video unavailable",503,"text/plain")
+                return
+            self.send_response(206 if partial else 200)
+            self.send_header("Content-Type","video/mp4")
+            self.send_header("Content-Length",str(length))
+            self.send_header("Accept-Ranges","bytes")
+            if partial:
+                self.send_header("Content-Range",f"bytes {start}-{end}/{size}")
+            self.send_header("Cache-Control","private, no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Referrer-Policy","no-referrer")
+            download=urlparse(self.path).query=="download=1"
+            disposition="attachment" if download else "inline"
+            self.send_header("Content-Disposition",f'{disposition}; filename="longform-{language}-{episode}-{revision}.mp4"')
+            self.end_headers()
+            if data is not None:
+                try:
+                    self.wfile.write(data)
+                except OSError:
+                    pass
 
         def _serve_longform_video(self, path):
             from content_engine import longform_media as media

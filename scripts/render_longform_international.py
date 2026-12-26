@@ -1,0 +1,166 @@
+"""Render private localized MP4s. This runner never uploads to YouTube."""
+import asyncio
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request
+
+import render_longform_review as common
+import longform_international_layout as layout
+
+AUDIENCE = "tak-auto-longform-international"
+LANGS = {
+    # voice, minimum, maximum, storage cap; short editions have margin below 15m.
+    "ja": ("ja-JP-KeitaNeural", 1800, 3600, 30*1024*1024),
+    "zh_TW": ("zh-TW-YunJheNeural", 1800, 3600, 30*1024*1024),
+    "en": ("en-US-GuyNeural", 600, 900, 14*1024*1024),
+    "es": ("es-MX-JorgeNeural", 600, 900, 14*1024*1024),
+}
+
+
+def token():
+    url=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]+"&"+urlencode({"audience":AUDIENCE})
+    return common.request(Request(url,headers={"Authorization":"Bearer "+os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}),20)["value"]
+
+
+def pending(language):
+    for attempt in range(3):
+        try:
+            return common.request(Request(common.BASE+"/internal/longform-international/pending?"+urlencode({"language":language}),
+                                  headers={"Authorization":"Bearer "+token()}),120)
+        except (HTTPError,URLError,TimeoutError) as ex:
+            if isinstance(ex,HTTPError) and ex.code not in (429,502,503,504):
+                raise
+            if attempt==2:
+                raise
+            time.sleep(7*(attempt+1))
+
+
+def rate_string(rate):
+    return f"{rate:+d}%"
+
+
+async def make_narration(root, sections, language):
+    voice, minimum, maximum, _=LANGS[language]
+    common.VOICE=voice
+    common.layout=layout
+    short=language in {"en","es"}
+    rate=-5 if short else -12
+    for attempt in range(3):
+        durations,wavs,cues,summaries=await common.narration(root,sections,rate_string(rate))
+        total=sum(durations)+.7*(len(sections)-1)
+        lower,upper=(700,875) if short else (1800,3600)
+        if lower<=total<=upper or (attempt==2 and minimum<=total<=maximum-(2 if short else 0)):
+            return durations,wavs,cues,total
+        # Match speaking speed to measured audio. Never pad the video to meet
+        # duration or truncate narration to fit the channel's limit.
+        target=795 if short else (1950 if total<1800 else 3250)
+        adjusted=round((100+rate)*total/target-100)
+        adjusted=max(-30,min(32,adjusted))
+        if adjusted==rate or attempt==2:
+            raise ValueError("Narration duration outside language bounds")
+        rate=adjusted
+        print(f"Adjusting measured narration length ({total:.1f}s), rate {rate_string(rate)}",flush=True)
+    raise ValueError("Narration failed")
+
+
+async def render(root,item,language):
+    layout.LANGUAGE=language
+    voice, minimum, maximum, cap=LANGS[language]
+    sections=common.split_script(item["script"])
+    plans=[common.section_plan(t,b) for t,b in sections]
+    if any(key not in layout.CAPTIONS[language] for key,_ in plans):
+        raise ValueError("Invalid licensed image plan")
+    durations,wavs,captions,total=await make_narration(root,sections,language)
+    # Mono speech, restrained static art and subtitle transitions. Preserve a
+    # little headroom within the fixed shared private storage budget.
+    budget=cap-512*1024
+    audio_kbps=64 if budget*8/total>=105000 else 48
+    maxrate=max(20,min(105,int((budget*8/total-audio_kbps*1000-5500)/1000)))
+    fps=12
+    for i,duration in enumerate(durations):
+        if not captions[i] or captions[i][-1][1] < duration-2:
+            raise ValueError("Incomplete subtitle timeline")
+        ass=root/f"captions-{i}.ass"
+        bg=root/f"backdrop-{i}.jpg"
+        out=root/f"clip-{i}.mp4"
+        layout.backdrop(bg,item,plans[i][0],sections[i][0])
+        layout.write_ass(ass,captions[i])
+        extra=.7 if i<len(sections)-1 else 0
+        common.ffmpeg("-loop","1","-framerate",str(fps),"-i",bg,"-vf",f"ass={ass}",
+             "-t",f"{duration+extra:.6f}","-c:v","libx264","-threads","2","-preset","fast",
+             "-tune","stillimage","-crf","28","-maxrate",f"{maxrate}k","-bufsize",f"{maxrate*8}k",
+             "-g",str(fps*60),"-pix_fmt","yuv420p","-an",out)
+        print(f"Rendered chapter {i+1}/{len(sections)}",flush=True)
+    audio=root/"narration.wav"
+    common.merge_pcm(wavs,audio,.7)
+    concat=root/"concat.txt"
+    concat.write_text("\n".join(f"file 'clip-{i}.mp4'" for i in range(len(sections)))+"\n",encoding="utf-8")
+    final=root/"review.mp4"
+    common.ffmpeg("-f","concat","-safe","0","-i",concat,"-i",audio,
+           "-map","0:v:0","-map","1:a:0","-c:v","copy","-af","highpass=f=65,loudnorm=I=-16:TP=-2:LRA=9",
+           "-c:a","aac","-b:a",f"{audio_kbps}k","-ac","1","-ar","44100","-shortest","-movflags","+faststart",final)
+    common.ffmpeg("-xerror","-i",final,"-f","null","-")
+    probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_format","-show_streams","-of","json",str(final)]))
+    actual=float(probe["format"]["duration"])
+    seconds=math.ceil(actual)
+    streams=probe["streams"]
+    if not (minimum<=actual<=maximum and minimum<=seconds<=maximum and len(streams)==2
+            and any(s.get("codec_name")=="h264" and s.get("width")==1920 and s.get("height")==1080 for s in streams)
+            and any(s.get("codec_name")=="aac" and s.get("channels")==1 for s in streams)
+            and abs(actual-total)<2 and 12<final.stat().st_size<=cap):
+        raise ValueError("Final video failed duration, format or size gate")
+    scan=subprocess.run(["ffmpeg","-hide_banner","-nostdin","-i",str(final),"-map","0:a:0",
+        "-af","silencedetect=noise=-45dB:d=3","-f","null","-"],capture_output=True,text=True,timeout=300,check=True)
+    silences=[float(v) for v in re.findall(r"silence_duration:\s*([0-9.]+)",scan.stderr)]
+    if silences and max(silences)>4.0:
+        raise ValueError("Unexpected long silence")
+    offset=0; chapters=[]
+    for (title,_),duration in zip(sections,durations):
+        n=math.floor(offset);chapters.append(f"{n//60:02}:{n%60:02} {title}");offset+=duration+.7
+    video=final.read_bytes()
+    m={"language":language,"episode":item["episode"],"revision":item["revision"],"duration_seconds":seconds,
+       "voice":voice,"sha256":hashlib.sha256(video).hexdigest(),"script_sha256":item["script_sha256"],
+       "chapters":"\n".join(chapters),"decode_check":"pass"}
+    print(f"Full MP4 decode, format, silence and size gates passed: {seconds}s, {len(video)} bytes",flush=True)
+    result=common.request(Request(common.BASE+"/internal/longform-international/prepare?"+urlencode({"language":language}),
+       data=json.dumps(m,ensure_ascii=False).encode("utf-8")+b"\n"+video,
+       headers={"Authorization":"Bearer "+token(),"Content-Type":"application/octet-stream"},method="POST"),240)
+    if (result.get("status")!="review_ready" or result.get("language")!=language
+            or result.get("episode")!=item["episode"] or result.get("revision")!=item["revision"]):
+        raise ValueError("Private save not confirmed")
+    print(f"Private video saved: {language}, episode {item['episode']}, {seconds}s",flush=True)
+
+
+def main():
+    if len(sys.argv)!=2 or sys.argv[1] not in LANGS:
+        raise ValueError("Unsupported language")
+    language=sys.argv[1]
+    item=pending(language)
+    if item.get("status")=="no_pending":
+        print("No pending localized episode")
+        return
+    if (item.get("status")!="render_pending" or item.get("language")!=language
+            or hashlib.sha256(item["script"].encode("utf-8")).hexdigest()!=item["script_sha256"]):
+        raise ValueError("Invalid render request")
+    with tempfile.TemporaryDirectory(prefix="private-international-") as temp:
+        asyncio.run(render(Path(temp),item,language))
+
+
+if __name__=="__main__":
+    try:
+        main()
+    except HTTPError as error:
+        raise SystemExit(f"Private render request failed: HTTP {error.code}") from None
+    except Exception as error:
+        # No private prose, video, keys or server response bodies in public logs.
+        raise SystemExit(f"Private render failed: {type(error).__name__}") from None

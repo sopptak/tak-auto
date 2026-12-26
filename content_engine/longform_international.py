@@ -1,0 +1,131 @@
+"""Language-isolated private episode rendering. No publication or public artifacts."""
+import base64
+from hashlib import sha256
+import json
+import re
+
+import jwt
+
+from .longform_media import TOTAL_LIMIT, script_hash
+from .postgres_document_store import PostgresDocumentStore
+from .scheduled_news_upload import ISSUER, KEYS
+
+AUDIENCE = "tak-auto-longform-international"
+REF = "refs/heads/codex/phase1-ui-simplification"
+WORKFLOW = "sopptak/tak-auto/.github/workflows/longform-international-render.yml@" + REF
+LANGS = {
+    "ja": ("ja-JP-KeitaNeural", 1800, 3600, 30 * 1024 * 1024),
+    "zh_TW": ("zh-TW-YunJheNeural", 1800, 3600, 30 * 1024 * 1024),
+    "en": ("en-US-GuyNeural", 600, 900, 14 * 1024 * 1024),
+    "es": ("es-MX-JorgeNeural", 600, 900, 14 * 1024 * 1024),
+}
+
+
+def authorize(header):
+    prefix, _, token = header.partition(" ")
+    if prefix.lower() != "bearer" or not token or len(token) > 12000:
+        return False
+    try:
+        key = KEYS.get_signing_key_from_jwt(token)
+        claims = jwt.decode(token, key.key, algorithms=["RS256"], audience=AUDIENCE,
+                            issuer=ISSUER, options={"require": ["exp", "iat", "nbf"]})
+    except jwt.PyJWTError:
+        return False
+    return (claims.get("repository") == "sopptak/tak-auto" and claims.get("ref") == REF
+            and claims.get("workflow_ref") == WORKFLOW and claims.get("event_name") == "push")
+
+
+def read_upload(stream, length, language):
+    if language not in LANGS:
+        raise ValueError("Invalid language")
+    voice, minimum, maximum, budget = LANGS[language]
+    if not 12 < length <= budget + 16000:
+        raise ValueError("Invalid upload length")
+    line = stream.readline(min(length, 16000))
+    if not line.endswith(b"\n"):
+        raise ValueError("Invalid metadata")
+    m = json.loads(line)
+    if (not isinstance(m, dict) or m.get("language") != language
+            or any(type(m.get(k)) is not int or not 1 <= m[k] <= 100000 for k in ("episode", "revision"))
+            or type(m.get("duration_seconds")) is not int or not minimum <= m["duration_seconds"] <= maximum
+            or not all(isinstance(m.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", m[k]) for k in ("sha256", "script_sha256"))
+            or not isinstance(m.get("chapters"), str) or len(m["chapters"]) > 8000
+            or m.get("voice") != voice or m.get("decode_check") != "pass"):
+        raise ValueError("Invalid metadata")
+    size = length - len(line)
+    if not 12 <= size <= budget:
+        raise ValueError("Invalid MP4 size")
+    video = stream.read(size)
+    if len(video) != size or video[4:8] != b"ftyp" or sha256(video).hexdigest() != m["sha256"]:
+        raise ValueError("Incomplete MP4")
+    return m, video
+
+
+class InternationalStore(PostgresDocumentStore):
+    def pending(self, language):
+        if language not in LANGS:
+            raise ValueError("Invalid language")
+        with self._connection() as conn:
+            row = conn.execute("""SELECT episode,revision,title,script,logo_b64
+              FROM tak_auto_private.longform_international
+              WHERE language=%s AND status='pending' AND video IS NULL
+              ORDER BY episode,revision LIMIT 1""", (language,)).fetchone()
+        if not row:
+            return {"status":"no_pending"}
+        episode, revision, title, script, logo = row
+        image = base64.b64decode(logo, validate=True)
+        if len(image) > 90000 or image[:8] != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("Invalid logo")
+        return {"status":"render_pending", "language":language, "episode":episode,
+                "revision":revision, "title":title, "script":script,
+                "script_sha256":script_hash(script), "logo_b64":logo}
+
+    def save(self, m, video):
+        language = m["language"]
+        with self._connection() as conn:
+            conn.execute("SET LOCAL statement_timeout = '60s'")
+            conn.execute("SET LOCAL lock_timeout = '30s'")
+            # Same parent-document row lock used by the existing Korean renderer.
+            # This serializes combined-budget checks across both renderers.
+            if not conn.execute("SELECT key FROM tak_auto_private.content_documents WHERE key='longform_review' FOR UPDATE").fetchone():
+                return {"status":"storage_unavailable"}
+            row = conn.execute("""SELECT script,status,duration_seconds,video IS NULL
+                FROM tak_auto_private.longform_international WHERE language=%s AND episode=%s AND revision=%s
+                FOR UPDATE""", (language,m["episode"],m["revision"])).fetchone()
+            if not row or row[1] != "pending" or row[2] != 0 or not row[3] or script_hash(row[0]) != m["script_sha256"]:
+                return {"status":"stale"}
+            total=conn.execute("""SELECT
+                (SELECT coalesce(sum(octet_length(video)),0) FROM tak_auto_private.longform_videos)
+                + (SELECT coalesce(sum(octet_length(video)),0) FROM tak_auto_private.longform_international)""").fetchone()[0]
+            if total + len(video) > TOTAL_LIMIT:
+                return {"status":"storage_limit"}
+            changed=conn.execute("""UPDATE tak_auto_private.longform_international
+                SET status='review_ready',duration_seconds=%s,sha256=%s,voice=%s,chapters=%s,video=%s,updated_at=now()
+                WHERE language=%s AND episode=%s AND revision=%s AND status='pending' AND video IS NULL
+                RETURNING episode""", (m["duration_seconds"],m["sha256"],m["voice"],m["chapters"],video,
+                                        language,m["episode"],m["revision"])).fetchone()
+            if not changed:
+                return {"status":"stale"}
+        return {"status":"review_ready","language":language,"episode":m["episode"],
+                "revision":m["revision"],"duration_seconds":m["duration_seconds"]}
+
+    def list_items(self):
+        with self._connection() as conn:
+            return conn.execute("""SELECT language,episode,revision,title,status,duration_seconds,
+              coalesce(octet_length(video),0) FROM tak_auto_private.longform_international
+              ORDER BY episode,language,revision DESC""").fetchall()
+
+    def size(self, language, episode, revision):
+        with self._connection() as conn:
+            row=conn.execute("""SELECT octet_length(video) FROM tak_auto_private.longform_international
+                WHERE language=%s AND episode=%s AND revision=%s AND status IN ('review_ready','published')""",
+                (language,episode,revision)).fetchone()
+        return row[0] if row else None
+
+    def read_range(self, language, episode, revision, start, length):
+        with self._connection() as conn:
+            conn.execute("SET LOCAL statement_timeout = '30s'")
+            row=conn.execute("""SELECT substring(video from %s for %s) FROM tak_auto_private.longform_international
+                WHERE language=%s AND episode=%s AND revision=%s AND status IN ('review_ready','published')""",
+                (start+1,length,language,episode,revision)).fetchone()
+        return row[0] if row else None

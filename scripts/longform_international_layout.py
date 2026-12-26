@@ -1,0 +1,268 @@
+"""Localized R5 visual hierarchy and sentence karaoke; supports unspaced CJK text."""
+import base64
+from bisect import bisect_left
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+LANGUAGE = "en"
+WIDTH, LINES, BODY_SIZE = 970, 5, 55
+BRAND = {
+    "ja": "人生の後半戦 - 生きる知恵 第1話",
+    "zh_TW": "人生下半場 - 生活智慧 第1集",
+    "en": "The Second Half of Life - Timeless Wisdom | Episode 1",
+    "es": "La Segunda Mitad de la Vida - Sabiduría para Vivir | Episodio 1",
+}
+CAPTIONS = {
+    "ja": {
+        "schopenhauer": "ショーペンハウアー · 人生の知恵を探求した哲学者",
+        "money": "クエンティン・マサイス · 金を数える夫婦",
+        "family": "ヤン・ステーン · 音楽を楽しむ家族",
+        "giving": "ファン・ゴッホ · 傷ついた人を助けるサマリア人",
+        "plans": "フェルメール · 手紙を書く女性",
+        "anger": "ヤン・ステーン · カード遊びの争い",
+    },
+    "zh_TW": {
+        "schopenhauer": "叔本華 · 探索人生智慧的哲學家",
+        "money": "昆廷·馬西斯 · 清點錢財的夫婦",
+        "family": "揚·斯特恩 · 一起享受音樂的家人",
+        "giving": "梵谷 · 援助傷者的善良撒馬利亞人",
+        "plans": "維梅爾 · 將思緒寫成文字的女子",
+        "anger": "揚·斯特恩 · 牌桌上的爭執",
+    },
+    "en": {
+        "schopenhauer": "Arthur Schopenhauer · Philosopher of the art of living",
+        "money": "Quinten Massys · The Moneylender and His Wife",
+        "family": "Jan Steen · The Family Concert",
+        "giving": "Vincent van Gogh · The Good Samaritan",
+        "plans": "Johannes Vermeer · A Lady Writing",
+        "anger": "Jan Steen · Argument over a Card Game",
+    },
+    "es": {
+        "schopenhauer": "Arthur Schopenhauer · Filósofo de la sabiduría de vida",
+        "money": "Quentin Massys · El prestamista y su mujer",
+        "family": "Jan Steen · Concierto familiar",
+        "giving": "Vincent van Gogh · El buen samaritano",
+        "plans": "Johannes Vermeer · Dama escribiendo",
+        "anger": "Jan Steen · Discusión durante un juego de cartas",
+    },
+}
+
+
+def font(size, serif=True):
+    if os.name == "nt":
+        path = {"ja":"meiryo.ttc", "zh_TW":"msjh.ttc", "en":"georgia.ttf", "es":"georgia.ttf"}[LANGUAGE]
+        if not serif and LANGUAGE in ("en","es"):
+            path = "arialbd.ttf"
+        return ImageFont.truetype("C:/Windows/Fonts/" + path, size)
+    index = 3 if LANGUAGE == "zh_TW" else 0
+    family = "Serif" if serif else "Sans"
+    return ImageFont.truetype(f"/usr/share/fonts/opentype/noto/Noto{family}CJK-Bold.ttc", size, index=index)
+
+
+def cjk():
+    return LANGUAGE in ("ja", "zh_TW")
+
+
+def tokens(value):
+    # CJK text normally has no separating spaces. Never discard a whole sentence
+    # because its first token is too long.
+    if cjk():
+        return list(value)
+    return re.findall(r"\s*\S+|\s+$", value)
+
+
+def wrap(units, f):
+    out, line, n = [], "", 1
+    for i, unit in enumerate(units):
+        value=unit[2]
+        if i and not cjk():
+            value=" "+value
+        first=True
+        for piece in tokens(value):
+            if line and f.getlength(line+piece)>WIDTH:
+                piece=piece.lstrip()
+                line=piece
+                n+=1
+                sep=r"\N"
+            else:
+                if not line:
+                    piece=piece.lstrip()
+                sep=""
+                line+=piece
+            if piece:
+                out.append((i,first,sep,piece))
+                first=False
+    return n,out
+
+
+def sentence_units(source,f):
+    # Complete sentence boundaries, including Japanese/Chinese punctuation
+    # with no following space and Western quoted sentence endings.
+    pattern=r".+?(?:[。！？]+[”’」』\x22']*|[.!?…]+[”’」』\x22']*(?=\s|$)|$)"
+    units=[]
+    for match in re.finditer(pattern,source):
+        raw=match.group()
+        value=raw.strip()
+        if not value:
+            continue
+        a=match.start()+len(raw)-len(raw.lstrip())
+        b=a+len(value)
+        if wrap([(a,b,value)],f)[0]<=LINES:
+            units.append((a,b,value)); continue
+        # Prefer a clause boundary; use character/word boundaries only if a
+        # single unusually long clause cannot fit on a readable page.
+        start=a
+        while start<b:
+            best=start
+            preferred=None
+            for k in range(start+1,b+1):
+                if k<b and not cjk() and not (source[k].isspace() or source[k-1] in ",;:—"):
+                    continue
+                if wrap([(start,k,source[start:k].strip())],f)[0]>LINES:
+                    break
+                best=k
+                if source[k-1] in ",;:，；、：":
+                    preferred=k
+            if best<=start:
+                raise ValueError("Unfit text")
+            stop=preferred if preferred and preferred-start>(best-start)//2 and best<b else best
+            chunk=source[start:stop].strip()
+            if chunk:
+                offset=start+len(source[start:stop])-len(source[start:stop].lstrip())
+                units.append((offset,offset+len(chunk),chunk))
+            start=stop
+            while start<b and source[start].isspace():
+                start+=1
+    compact=lambda s:re.sub(r"\s+","",s)
+    if compact("".join(x[2] for x in units))!=compact(source):
+        raise ValueError("Caption source coverage")
+    return units
+
+
+def safe(s):
+    return s.replace("\\","").replace("{","(").replace("}",")")
+
+
+def caption_rows(text,boundaries,duration):
+    source=re.sub(r"\s+"," ",text).strip()
+    f=font(BODY_SIZE)
+    units=sentence_units(source,f)
+    anchors=[]
+    cursor=0
+    for event in boundaries:
+        word=event["text"].strip()
+        if not word:
+            continue
+        pos=source.find(word,cursor)
+        when=float(event["offset"])/10_000_000
+        if pos<0 or pos-cursor>120 or when>=duration:
+            continue
+        if anchors and when<anchors[-1][1]:
+            continue
+        anchors.append((pos,when))
+        cursor=pos+len(word)
+    if not anchors:
+        raise ValueError("No speech boundary match")
+    # Refuse a long unanchored stretch rather than invent a synchronization.
+    all_anchors=[(0,0.0)]+anchors+[(len(source),duration)]
+    if max(b[0]-a[0] for a,b in zip(all_anchors,all_anchors[1:])) > (145 if cjk() else 240):
+        raise ValueError("Insufficient speech boundary coverage")
+    positions=[p for p,_ in anchors]
+    def start_at(pos):
+        idx=bisect_left(positions,pos)
+        if idx<len(anchors) and anchors[idx][0]==pos:
+            return anchors[idx][1]
+        left=anchors[idx-1] if idx else (0,0.0)
+        right=anchors[idx] if idx<len(anchors) else (len(source),duration)
+        return max(0.0,min(duration-.01,left[1]+(right[1]-left[1])*(pos-left[0])/max(1,right[0]-left[0])))
+    pages=[]; page=[]
+    for unit in units:
+        if page and wrap(page+[unit],f)[0]>LINES:
+            pages.append(page); page=[]
+        page.append(unit)
+    if page:
+        pages.append(page)
+    out=[]
+    for idx,page in enumerate(pages):
+        begins=[start_at(u[0]) for u in page]
+        start=begins[0]
+        stop=start_at(pages[idx+1][0][0]) if idx+1<len(pages) else duration
+        if stop<=start:
+            raise ValueError("Non-monotone subtitle timing")
+        pieces=[]
+        for i,first,sep,piece in wrap(page,f)[1]:
+            tag=""
+            if first:
+                end=begins[i+1] if i+1<len(begins) else stop
+                tag="{\\k%d}" % max(1,round((end-start)*100)-round((begins[i]-start)*100))
+            pieces.append(sep+tag+safe(piece))
+        out.append((start,stop,"".join(pieces)))
+    return out
+
+
+def ass_time(seconds):
+    cs=max(0,round(seconds*100))
+    return f"{cs//360000}:{cs//6000%60:02}:{cs//100%60:02}.{cs%100:02}"
+
+
+def display_title(item):
+    return next(line[2:].strip() for line in item["script"].splitlines() if line.startswith("# "))
+
+
+def fit(draw,value,size,width,serif=False):
+    while size>=20:
+        f=font(size,serif)
+        if draw.textlength(value,font=f)<=width:
+            return f
+        size-=1
+    raise ValueError("Header does not fit")
+
+
+def backdrop(path,item,key,chapter,assets_path=None):
+    assets=json.loads((assets_path or (Path(__file__).parent/"assets"/"topic_backdrops_r5.json")).read_text(encoding="ascii"))
+    if key not in CAPTIONS[LANGUAGE] or key not in assets:
+        raise ValueError("Unknown licensed image")
+    art=Image.open(BytesIO(base64.b64decode(assets[key],validate=True))).convert("RGB")
+    if art.size!=(1920,1080):
+        raise ValueError("Unexpected backdrop dimensions")
+    d=ImageDraw.Draw(art)
+    # Remove the Korean description and prior logo without touching the artwork.
+    d.rectangle((1140,850,1825,915),fill="#171411")
+    d.rectangle((91,957,175,1040),fill="#171411")
+    logo=Image.open(BytesIO(base64.b64decode(item["logo_b64"],validate=True))).convert("RGB")
+    logo=ImageOps.fit(logo,(72,72),Image.Resampling.LANCZOS)
+    mask=Image.new("L",(72,72),0)
+    ImageDraw.Draw(mask).ellipse((0,0,71,71),fill=255)
+    art.paste(logo,(95,962),mask)
+    t=display_title(item)
+    d.text((95,53),t,font=fit(d,t,64,1700),fill="#fff9eb")
+    d.text((95,150),chapter,font=fit(d,chapter,43,1700),fill="#ffd261")
+    cap=CAPTIONS[LANGUAGE][key]
+    d.text((1485,866),cap,font=fit(d,cap,28,680),anchor="mt",fill="#e0c79c")
+    brand=BRAND[LANGUAGE]
+    d.text((185,998),brand,font=fit(d,brand,30,1550),anchor="lm",fill="#e0c79c")
+    art.save(path,quality=90)
+
+
+def write_ass(path,cues):
+    family="Noto Serif CJK TC" if LANGUAGE=="zh_TW" else "Noto Serif CJK JP"
+    header=f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Narration,{family},{BODY_SIZE},&H0061D2FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,4,95,840,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    lines=[f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{{\\an4\\pos(95,580)}}{p}" for a,b,p in cues]
+    path.write_text(header+"\n".join(lines)+"\n",encoding="utf-8")

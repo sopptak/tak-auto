@@ -87,6 +87,10 @@ class LongformMediaStore(PostgresDocumentStore):
             if updated is None:
                 return {"status": "stale"}
             total = conn.execute("SELECT coalesce(sum(octet_length(video)),0) FROM tak_auto_private.longform_videos").fetchone()[0]
+            # The international renderer shares the same parent document row lock.
+            # Keep the combined private storage ceiling without changing Korean media.
+            if conn.execute("SELECT to_regclass('tak_auto_private.longform_international')").fetchone()[0]:
+                total += conn.execute("SELECT coalesce(sum(octet_length(video)),0) FROM tak_auto_private.longform_international").fetchone()[0]
             if total + len(video) > TOTAL_LIMIT:
                 return {"status": "storage_limit"}
             conn.execute("""INSERT INTO tak_auto_private.longform_videos(episode, revision, sha256, video)
