@@ -15,6 +15,11 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import wave
 
+try:
+    from . import longform_layout_r5 as layout
+except ImportError:
+    import longform_layout_r5 as layout
+
 BASE = "https://tak-auto-trend-factory.onrender.com"
 VOICE = "ko-KR-InJoonNeural"
 RATE = "-12%"
@@ -343,7 +348,7 @@ async def narration(root, sections, rate):
                 ffmpeg("-i", mp3, "-ac", "1", "-ar", SAMPLE_RATE, "-c:a", "pcm_s16le", wav)
                 with wave.open(str(wav),"rb") as wf:
                     seconds = wf.getnframes()/wf.getframerate()
-                cues.extend((a+offset,b+offset,lines) for a,b,lines in caption_rows(chunk,boundaries,seconds))
+                cues.extend((a+offset,b+offset,lines) for a,b,lines in layout.caption_rows(chunk,boundaries,seconds))
                 offset += seconds + .35
                 mp3.unlink(); parts.append(wav)
             summaries.append((paragraph_start,offset,summary))
@@ -367,31 +372,33 @@ async def render(root, item):
     total = sum(durations) + .7 * (len(sections) - 1)
     if not 1800 <= total <= 3600:
         raise ValueError(f"Narration duration outside target: {total:.1f}s")
-    # Budget a single new revision without removing previous private videos.
-    maxrate = max(24,min(105,int((46*1024*1024*8/total-64000-3000)/1000)))
+    # Retain normal quality; the owner authorized older-revision cleanup.
+    # The server separately enforces per-video and total storage limits.
+    budget = 46*1024*1024
+    audio_kbps = 64
+    maxrate = max(24,min(105,int((budget*8/total-audio_kbps*1000-4500)/1000)))
+    fps = 12
     for i, duration in enumerate(durations):
         ass, mp4 = root / f"captions-{i}.ass", root / f"clip-{i}.mp4"
         bg = root / f"backdrop-{i}.jpg"
         key, _ = section_plan(*sections[i])
-        backdrop(bg,item,key)
+        layout.backdrop(bg,item,key)
         extra = .7 if i < len(sections) - 1 else 0
-        last_a,_,last_summary = summaries[i][-1]
-        summaries[i][-1] = (last_a,duration+extra,last_summary)
-        write_ass(ass,captions[i],summaries[i])
-        ffmpeg("-loop", "1", "-framerate", "12", "-i", bg, "-vf", f"ass={ass}", "-t", f"{duration+extra:.6f}", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-tune", "stillimage", "-crf", "29", "-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate*2}k", "-g", "240", "-pix_fmt", "yuv420p", "-an", mp4)
+        layout.write_ass(ass,captions[i],layout.display_title(item),sections[i][0],item["episode"],duration+extra)
+        ffmpeg("-loop", "1", "-framerate", str(fps), "-i", bg, "-vf", f"ass={ass}", "-t", f"{duration+extra:.6f}", "-c:v", "libx264", "-threads", "2", "-preset", "fast", "-tune", "stillimage", "-crf", "28", "-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate*8}k", "-g", str(fps*60), "-pix_fmt", "yuv420p", "-an", mp4)
         print(f"Rendered chapter visual {i+1}/{len(sections)}", flush=True)
     audio = root / "narration.wav"; merge_pcm(wavs, audio, .7)
     concat = root / "concat.txt"
     concat.write_text("\n".join(f"file 'clip-{i}.mp4'" for i in range(len(sections))) + "\n", encoding="utf-8")
     final = root / "review.mp4"
-    ffmpeg("-f", "concat", "-safe", "0", "-i", concat, "-i", audio, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-af", "highpass=f=65,loudnorm=I=-16:TP=-2:LRA=9", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-ar", "44100", "-shortest", "-movflags", "+faststart", final)
+    ffmpeg("-f", "concat", "-safe", "0", "-i", concat, "-i", audio, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-af", "highpass=f=65,loudnorm=I=-16:TP=-2:LRA=9", "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-ac", "1", "-ar", "44100", "-shortest", "-movflags", "+faststart", final)
     ffmpeg("-xerror", "-i", final, "-f", "null", "-")
     probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(final)]))
     seconds = round(float(probe["format"]["duration"]))
     streams = probe["streams"]
     if not (1800 <= seconds <= 3600 and len(streams) == 2 and any(s.get("width") == 1920 and s.get("height") == 1080 for s in streams) and any(s.get("codec_type") == "audio" for s in streams)):
         raise ValueError("Invalid final media")
-    if final.stat().st_size > 48 * 1024 * 1024:
+    if final.stat().st_size > budget:
         raise ValueError("Video exceeds private storage limit")
     offset = 0; chapters = []
     for (title, _), duration in zip(sections, durations):
