@@ -199,7 +199,8 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
 <label>등록된 영상 <select name="asset">{"".join(items)}</select></label></details>
 <label>제목 <input name="title" required maxlength="100"></label>
 <label>소개글과 해시태그 <textarea name="caption" maxlength="{MAX_COMMON_CAPTION}" rows="4" aria-describedby="shorts-caption-help"></textarea></label>
-<small id="shorts-caption-help">Threads는 {MAX_THREADS_CAPTION}자까지입니다. 더 긴 글은 검토 화면에서 Threads용으로 줄인 내용을 보여드립니다.</small>
+<small id="shorts-caption-help">Threads는 {MAX_THREADS_CAPTION}자까지입니다. 더 긴 글은 검토 화면에서 Threads용으로 줄인 내용을 보여드립니다.
+TikTok은 2,200자와 해시태그 5개까지 적용하며, 줄인 문구는 게시 전 검토할 수 있습니다.</small>
 <fieldset><legend>게시할 채널</legend>{"".join(checks)}</fieldset>
 <details><summary>예약 게시 (선택)</summary>
 <label>게시 날짜와 시간 · 한국 시간 <input type="datetime-local" name="scheduled_local" step="60"></label>
@@ -265,15 +266,20 @@ def confirmation(draft, ticket, csrf):
                  '<p>선택한 YouTube·Instagram에 적용합니다. Threads는 영상 프레임을 사용하고 '
                  '게시 화면에서 최종 표지를 확인하세요.</p>')
     caption = escape(draft["caption"]).replace(chr(10), "<br>")
-    if "threads_caption" in draft:
-        full_platforms = "·".join(LABELS[key] for key in draft["accounts"] if key != "threads")
-        original = f'<h3>{full_platforms} 소개글</h3><p>{caption}</p>' if full_platforms else ""
-        threads_text = escape(draft["threads_caption"]).replace(chr(10), "<br>")
-        caption = (f'{original}<h3>Threads 소개글</h3>'
-                   f'<p>글이 {MAX_THREADS_CAPTION}자를 넘어, Threads에는 아래 문구만 게시됩니다.</p>'
-                   f'<p>{threads_text}</p>')
+    if "threads_caption" in draft or "tiktok_caption" in draft:
+        full_platforms = "·".join(LABELS[key] for key in draft["accounts"] if f"{key}_caption" not in draft)
+        caption = f'<h3>{full_platforms} 소개글</h3><p>{caption}</p>' if full_platforms else ""
     else:
         caption = f'<p>{caption}</p>'
+    if "threads_caption" in draft:
+        threads_text = escape(draft["threads_caption"]).replace(chr(10), "<br>")
+        caption += (f'<h3>Threads 소개글</h3>'
+                    f'<p>글이 {MAX_THREADS_CAPTION}자를 넘어, Threads에는 아래 문구만 게시됩니다.</p>'
+                    f'<p>{threads_text}</p>')
+    if "tiktok_caption" in draft:
+        tiktok_text = escape(draft["tiktok_caption"]).replace(chr(10), "<br>")
+        caption += (f'<h3>TikTok 소개글</h3><p>2,200자 이내로 줄이고 해시태그는 앞에서 5개까지 사용합니다.</p>'
+                    f'<p>{tiktok_text}</p>')
     return f'''<section><h2 tabindex="-1">{escape(draft["title"])}</h2>
 <p>{escape(draft["filename"])}</p><video controls preload="metadata" src="{url}"></video>
 {cover}{caption}<ul>{items}</ul></section>

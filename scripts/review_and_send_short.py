@@ -161,7 +161,8 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             if not client or channel != manifest["accounts"]["tiktok"]["buffer"]:
                 raise ValueError("Buffer의 TikTok 연결이 변경됐습니다.")
             calls["tiktok"] = lambda on_initialized: client.publish(
-                clip, channel, caption or manifest["title"], ai=direct["is_aigc"], on_initialized=on_initialized,
+                clip, channel, manifest.get("tiktok_caption", caption or manifest["title"]),
+                ai=direct["is_aigc"], on_initialized=on_initialized,
                 publish_at=manifest.get("publish_at", ""),
             )
         elif direct:

@@ -225,6 +225,30 @@ class DistributionWebTests(TestCase):
                                       mode="public_selected")
             self.assertNotIn("threads_caption", draft)
 
+    def test_buffer_review_keeps_original_and_shows_five_tiktok_tags(self):
+        from content_engine.shorts_distribution_page import confirmation
+        self.targets["tiktok"]["buffer"] = {"username": "tester"}
+        direct = {"buffer": True, "username": "tester", "nickname": "테스트", "features": [],
+                  "privacy": ["PUBLIC_TO_EVERYONE"]}
+        caption = "토지 경매 대출 준비 순서\n#토지경매 #경락잔금대출 #경매대출 #경매자금계획 #부동산경매"
+        original = caption + " #경매공부 #경매초보 #대출이자 #탁지점장 #경매노트"
+        draft, ticket = prepare_review(self.asset, ["youtube", "threads", "instagram", "tiktok"],
+                                       self.targets, "제목", original, b"x" * 32,
+                                       mode="public_selected", direct=direct)
+        saved = open_review(ticket, b"x" * 32, self.targets)
+        self.assertEqual(saved["caption"], original)
+        self.assertEqual(saved["tiktok_caption"], caption)
+        html = confirmation(draft, ticket, "csrf")
+        self.assertIn("YouTube·Threads·Instagram 소개글", html)
+        self.assertIn("TikTok 소개글", html)
+        self.assertEqual(html.count("#경매노트"), 1)
+
+    def test_buffer_caption_respects_utf16_and_preserves_inline_text(self):
+        from content_engine.shorts_distribution import _buffer_caption
+        self.assertEqual(_buffer_caption("#가 #나 #다 #라 #마 #바 이후 내용"), "#가 #나 #다 #라 #마 이후 내용")
+        self.assertEqual(_buffer_caption("가" * 2198 + "🙂"), "가" * 2198 + "🙂")
+        self.assertEqual(_buffer_caption("가" * 2198 + "🙂🙂"), "가" * 2198 + "…")
+
     def test_public_review_does_not_silently_drop_a_disconnected_account(self):
         del self.targets["instagram"]
         handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", mode="public")

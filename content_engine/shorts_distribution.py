@@ -152,6 +152,24 @@ def schedule_time(value):
     return stamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _buffer_caption(text):
+    """Keep the first five hashtags and count emoji as two UTF-16 units."""
+    tags = list(re.finditer(r"#\w+", text))
+    for tag in reversed(tags[5:]):
+        start = tag.start()
+        if start and text[start - 1] == " ":
+            start -= 1
+        text = text[:start] + text[tag.end():]
+    text = text.strip()
+    encoded = text.encode("utf-16-le")
+    if len(encoded) <= 4400:
+        return text
+    excerpt = encoded[:4398].decode("utf-16-le", errors="ignore").rstrip()
+    if re.search(r"#\w*$", excerpt):
+        excerpt = excerpt.rsplit("#", 1)[0].rstrip()
+    return excerpt + "…"
+
+
 def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id="",
                    cover_id="", direct=None, manual_url="", scheduled_local=""):
     if mode in {"public", "daily_public"}:
@@ -198,9 +216,11 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
     if mode == "tiktok_record":
         draft["manual_url"] = manual_url.rstrip("/")
     if direct and "tiktok" in approved:
-        if direct.get("buffer") and (len((caption or title).encode("utf-16-le")) // 2 > 2200
-                                     or len(re.findall(r"#\w+", caption or title)) > 5):
-            raise ValueError("TikTok 소개글은 2,200자 이하, 해시태그는 5개 이하로 입력하세요.")
+        if direct.get("buffer"):
+            original = caption or title
+            adapted = _buffer_caption(original)
+            if adapted != original:
+                draft["tiktok_caption"] = adapted
         draft["tiktok_direct"] = direct
     if cover_id:
         draft["cover_id"] = cover_id

@@ -96,6 +96,7 @@ class BufferTikTokTests(TestCase):
             self.assertEqual(client.status("receipt", self.channel, publish_at=when)["state"], "check_provider")
 
     def test_immediate_post_reserves_receipt_and_status_only_never_reposts(self):
+        self.draft["tiktok_caption"] = "틱톡용 소개"
         post = {"id": "receipt", "channelId": "channel-1", "channelService": "tiktok",
                 "schedulingType": "automatic", "status": "sending"}
         replies = self.responses + [
@@ -119,4 +120,5 @@ class BufferTikTokTests(TestCase):
             self.assertEqual(request.call_count, 6)
             body = json.loads(request.call_args_list[3].args[2])["variables"]["input"]
             self.assertEqual((body["mode"], body["schedulingType"]), ("shareNow", "automatic"))
+            self.assertEqual(body["text"], "틱톡용 소개")
             self.assertEqual(body["assets"], [{"video": {"id": "asset"}}])
