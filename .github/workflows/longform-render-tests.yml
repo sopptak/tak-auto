@@ -4,6 +4,8 @@ on:
     branches: [codex/phase1-ui-simplification]
     paths:
       - .github/workflows/longform-render-tests.yml
+      - content_engine/longform_review.py
+      - tests/test_longform_review.py
       - content_engine/longform_media.py
       - scripts/render_longform_review.py
       - scripts/run_trend_content_mvp.py

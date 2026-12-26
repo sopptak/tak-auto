@@ -1,5 +1,5 @@
 """Private editorial review for long-form videos; never publishes or uploads."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 import json
 from urllib.parse import urlsplit
@@ -85,6 +85,17 @@ def review(records, episode, revision, status, note, published_url=""):
     return result
 
 
+def _history_time(value):
+    """Display persisted UTC timestamps in Korea Standard Time."""
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return "시간 확인 불가"
+
+
 def _link(url, label):
     try:
         url = _url(url)
@@ -95,18 +106,21 @@ def _link(url, label):
 
 def page(records, csrf, error=""):
     counts = {k: sum(r["status"] == k for r in records) for k in STATUSES}
-    stats = "".join(f'<div><small>{v}</small><strong>{counts[k]}</strong></div>' for k,v in STATUSES.items())
+    stats = "".join(f'<div><small>{v}{" (미게시)" if k == "approved" else ""}</small><strong>{counts[k]}</strong></div>' for k,v in STATUSES.items())
     cards = []
     labels = {"benchmark":"벤치마킹 및 주제 선정", "script":"전체 원고", "description":"게시 설명", "keywords":"키워드·해시태그", "chapters":"챕터", "pinned_comment":"고정 댓글", "qa":"자체 검수"}
     for r in records:
         detail = "".join(f'<details><summary>{label}</summary><pre>{escape(r.get(key, "") or "미등록")}</pre></details>' for key,label in labels.items())
-        history = "".join(f'<li>{escape(h["at"])} · {STATUSES.get(h["status"], "")} · {escape(h["note"])}</li>' for h in r.get("history", []))
+        history = "".join(f'<li class="history-item"><time>{escape(_history_time(h.get("at")))}</time><span><strong>{STATUSES.get(h["status"], "")}</strong> · {escape(h["note"])}</span></li>' for h in r.get("history", []))
+        status_label = "검수 승인 · 미게시" if r["status"] == "approved" else STATUSES[r["status"]]
+        publication_note = '<p class="publication-note">검수 승인 완료 · 이 승인은 유튜브 게시를 실행하지 않습니다. 직접 게시한 후 영상 URL을 입력하여 게시 완료를 기록하세요.</p>' if r["status"] == "approved" else ""
         actions = ""
         if r["status"] != "published":
             publish = '<label>직접 게시한 영상 URL<input name="published_url" type="url"></label><button name="status" value="published">직접 게시 완료 기록</button>' if r["status"] == "approved" else ''
-            actions = f'''<form action="/longform-review/decision" method="post"><input type="hidden" name="_tak_csrf" value="{escape(csrf)}"><input type="hidden" name="episode" value="{r['episode']}"><input type="hidden" name="revision" value="{r['revision']}"><label>검수 의견<textarea name="note" maxlength="4000" rows="3">{escape(r['note'])}</textarea></label><div class="buttons"><button name="status" value="approved">검수 승인</button><button class="secondary" name="status" value="revision">수정 요청</button>{publish}</div></form>'''
-        cards.append(f'''<article><header><small>제 {r['episode']}화 · {escape(r['date'])} · 수정본 {r['revision']}</small><span class="badge">{STATUSES[r['status']]}</span></header><h2>{escape(r['title'])}</h2><p>{r['duration_seconds']//60}분 {r['duration_seconds']%60}초 · 한국어</p><div class="buttons">{_link(r['video_url'], '영상 검수')}{_link(r['thumbnail_url'], '썸네일 확인')}{_link(r.get('published_url',''), '게시 링크') if r['status'] == 'published' else ''}</div>{detail}{actions}<details><summary>검수 이력</summary><ul>{history or '<li>아직 없습니다.</li>'}</ul></details></article>''')
+            approve = '<button name="status" value="approved">검수 승인 (게시 안 됨)</button>' if r["status"] != "approved" else ''
+            actions = f'''<form action="/longform-review/decision" method="post"><input type="hidden" name="_tak_csrf" value="{escape(csrf)}"><input type="hidden" name="episode" value="{r['episode']}"><input type="hidden" name="revision" value="{r['revision']}"><label>검수 의견<textarea name="note" maxlength="4000" rows="3">{escape(r['note'])}</textarea></label><div class="buttons">{approve}<button class="secondary" name="status" value="revision">수정 요청</button>{publish}</div></form>'''
+        cards.append(f'''<article><header><small>제 {r['episode']}화 · {escape(r['date'])} · 수정본 {r['revision']}</small><span class="badge">{escape(status_label)}</span></header><h2>{escape(r['title'])}</h2><p>{r['duration_seconds']//60}분 {r['duration_seconds']%60}초 · 한국어</p><div class="buttons">{_link(r['video_url'], '영상 검수')}{_link(r['thumbnail_url'], '썸네일 확인')}{_link(r.get('published_url',''), '게시 링크') if r['status'] == 'published' else ''}</div>{publication_note}{detail}{actions}<details><summary>검수 이력 (한국시간)</summary><ul class="history">{history or '<li>아직 없습니다.</li>'}</ul></details></article>''')
     example = json.dumps(dict(episode=1,date="2026-12-26",title="",duration_seconds=0,video_url="",thumbnail_url="",benchmark="",script="",description="",keywords="",chapters="",pinned_comment="",qa=""), ensure_ascii=False, indent=2)
     return f'''<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>롱폼 검수 · 탁자동</title><style>
-    *{{box-sizing:border-box}}body{{margin:0;background:#f2f5f9;color:#203044;font:16px system-ui,sans-serif}}main{{max-width:1040px;margin:auto;padding:20px}}nav{{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}}nav a{{color:#3157c8;text-decoration:none;font-weight:700}}h1{{margin:0;font-size:28px}}h2{{margin:8px 0}}.stats{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0}}.stats div,article,.panel{{background:white;border:1px solid #dbe2ec;border-radius:12px;padding:18px}}.stats strong{{display:block;font-size:28px}}small,.missing{{color:#52647a}}article{{margin:14px 0}}article header{{display:flex;justify-content:space-between;gap:10px;align-items:center}}.badge{{background:#e5edf9;color:#294b9c;border-radius:30px;padding:6px 12px;font-weight:700}}label{{display:grid;gap:6px;margin-top:12px}}textarea,input{{width:100%;font:inherit;border:1px solid #a9b5c4;border-radius:8px;padding:10px}}.buttons{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}}button,.btn{{background:#3157c8;color:white;padding:11px 16px;border:0;border-radius:8px;font:inherit;font-weight:700;text-decoration:none;cursor:pointer}}button.secondary{{background:white;color:#3157c8;border:1px solid #3157c8}}details{{border-top:1px solid #e0e7ee;padding:12px 0}}summary{{cursor:pointer;font-weight:700}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.65}}.alert{{color:#a91f24;background:#fff1f2;padding:14px;border-radius:8px}}@media(max-width:560px){{main{{padding:12px}}.stats{{grid-template-columns:1fr 1fr}}article,.panel{{padding:12px}}}}
+    *{{box-sizing:border-box}}body{{margin:0;background:#f2f5f9;color:#203044;font:16px system-ui,sans-serif}}main{{max-width:1040px;margin:auto;padding:20px}}nav{{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}}nav a{{color:#3157c8;text-decoration:none;font-weight:700}}h1{{margin:0;font-size:28px}}h2{{margin:8px 0}}.stats{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0}}.stats div,article,.panel{{background:white;border:1px solid #dbe2ec;border-radius:12px;padding:18px}}.stats strong{{display:block;font-size:28px}}small,.missing{{color:#52647a}}article{{margin:14px 0}}article header{{display:flex;justify-content:space-between;gap:10px;align-items:center}}.badge{{background:#e5edf9;color:#294b9c;border-radius:30px;padding:6px 12px;font-weight:700}}label{{display:grid;gap:6px;margin-top:12px}}textarea,input{{width:100%;font:inherit;border:1px solid #a9b5c4;border-radius:8px;padding:10px}}.buttons{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}}button,.btn{{background:#3157c8;color:white;padding:11px 16px;border:0;border-radius:8px;font:inherit;font-weight:700;text-decoration:none;cursor:pointer}}button.secondary{{background:white;color:#3157c8;border:1px solid #3157c8}}details{{border-top:1px solid #e0e7ee;padding:12px 0}}summary{{cursor:pointer;font-weight:700}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.65}}.publication-note{{background:#f1f6ff;color:#294b9c;padding:12px 14px;border-radius:8px;line-height:1.5}}.history{{list-style:none;padding:0;margin:10px 0}}.history-item{{display:flex;gap:12px;padding:9px 0;border-bottom:1px solid #e0e7ee;align-items:baseline;flex-wrap:wrap}}.history-item time{{font-variant-numeric:tabular-nums;color:#52647a;white-space:nowrap;min-width:145px}}.history-item span{{flex:1;min-width:180px;overflow-wrap:anywhere}}.alert{{color:#a91f24;background:#fff1f2;padding:14px;border-radius:8px}}@media(max-width:560px){{main{{padding:12px}}.stats{{grid-template-columns:1fr 1fr}}article,.panel{{padding:12px}}}}
     </style><main><nav><a href="/">탁자동</a><a href="/#blog-workspace">블로그 원고</a><a href="/#shorts-workspace">쇼츠 올리기</a><strong>롱폼 검수</strong></nav><h1>인생의 후반전 · 롱폼 검수</h1><p>제작 결과 확인 → 검수 승인 또는 수정 요청 → 직접 게시. 이 화면에서는 유튜브로 전송하지 않습니다.</p>{f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''}<section class="stats">{stats}</section><section class="panel"><details><summary>제작 결과 등록</summary><p>자동 제작 보고서의 JSON을 붙여넣고 저장하세요. 영상과 썸네일 URL은 비공개 접근 권한을 유지하세요.</p><form action="/longform-review/register" method="post"><input type="hidden" name="_tak_csrf" value="{escape(csrf)}"><label>제작 패키지 JSON<textarea name="package" rows="12" required placeholder="{escape(example,quote=True)}"></textarea></label><button type="submit">등록</button></form></details></section>{''.join(cards) or '<article><h2>등록된 롱폼이 없습니다.</h2><p>첫 제작 결과가 도착하면 위에서 등록하세요.</p></article>'}</main></html>'''

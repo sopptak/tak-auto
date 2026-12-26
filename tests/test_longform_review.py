@@ -51,6 +51,21 @@ class LongformReviewTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;safe&lt;/script&gt;", html)
         self.assertIn("/longform-review/decision", html)
 
+    def test_history_uses_korea_time_and_approved_is_not_published(self):
+        self.assertEqual(lf._history_time("2026-12-25T22:52:25.888Z"), "2026-12-26 07:52")
+        self.assertEqual(lf._history_time("2026-12-26T03:00:27.904814+00:00"), "2026-12-26 12:00")
+        self.assertEqual(lf._history_time("invalid"), "시간 확인 불가")
+        rows = lf.register([], self.package())
+        rows = lf.review(rows, 1, 1, "approved", "test")
+        rows[0]["history"][0]["at"] = "2026-12-25T22:52:25.888Z"
+        html = lf.page(rows, "csrf")
+        self.assertIn("검수 이력 (한국시간)", html)
+        self.assertIn("2026-12-26 07:52", html)
+        self.assertIn("검수 승인 · 미게시", html)
+        self.assertNotIn('value="approved"', html)
+        self.assertIn('value="published"', html)
+        self.assertEqual(rows[0]["status"], "approved")
+
     def test_validation(self):
         for bad in ({"episode": True}, {"duration_seconds": 120}, {"date": "not a date"}, {"title": ""}):
             with self.assertRaises(ValueError):
