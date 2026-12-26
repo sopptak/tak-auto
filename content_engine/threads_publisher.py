@@ -20,6 +20,11 @@ class ThreadsConfigurationError(ValueError):
 class ThreadsAPIError(ValueError):
     """Threads Graph API 호출이 실패하거나 비정상 응답을 반환할 때 발생한다."""
 
+    def __init__(self, message, *, stage="", code=""):
+        super().__init__(message)
+        self.stage = stage
+        self.code = code
+
 
 # 6-01: 공식 문서(https://developers.facebook.com/documentation/threads/insights)의
 # media insights 엔드포인트가 지원하는 metric 전체(웹 검색으로 확인, 임의 추정 아님).
@@ -66,7 +71,7 @@ def _default_http_transport(
         with urlopen(request, timeout=timeout_seconds) as response:
             data = json.loads(response.read().decode("utf-8"))
     except HTTPError as error:
-        raise ThreadsAPIError(_safe_http_error_message(error)) from None
+        raise ThreadsAPIError(_safe_http_error_message(error), code=f"HTTP {error.code}") from None
     except Exception as error:
         raise ThreadsAPIError(f"Threads API 통신 실패: {type(error).__name__}") from None
 
@@ -175,28 +180,32 @@ class ThreadsClient:
         if len(caption) > 500 or not 1 <= poll_attempts <= 30:
             raise ValueError("Threads 설명은 500자 이하, 처리 확인은 1~30회여야 합니다.")
         headers = self._headers()
-        created = self.transport("POST", f"{self.api_base}/me/threads", headers,
-                                 {"media_type": "VIDEO", "video_url": video_url, "text": caption},
-                                 self.timeout_seconds)
+        def request(stage, method, path, fields):
+            try:
+                return self.transport(method, f"{self.api_base}/{path}", headers, fields, self.timeout_seconds)
+            except ThreadsAPIError as error:
+                raise ThreadsAPIError("Threads 요청 실패", stage=stage, code=error.code or "response") from None
+
+        created = request("영상 접수", "POST", "me/threads",
+                          {"media_type": "VIDEO", "video_url": video_url, "text": caption})
         container_id = str(created.get("id") or "")
         if not container_id.isascii() or not container_id.isdigit():
-            raise ThreadsAPIError("Threads 영상 컨테이너 ID를 확인할 수 없습니다.")
+            raise ThreadsAPIError("Threads 영상 컨테이너 ID를 확인할 수 없습니다.", stage="영상 접수", code="missing_id")
         for attempt in range(poll_attempts):
-            state = self.transport("GET", f"{self.api_base}/{container_id}?fields=status",
-                                   headers, None, self.timeout_seconds).get("status")
+            state = request("영상 처리", "GET", f"{container_id}?fields=status", None).get("status")
             if state == "FINISHED":
                 break
             if state != "IN_PROGRESS":
-                raise ThreadsAPIError("Threads 영상 처리가 실패했거나 상태가 불확실합니다.")
+                raise ThreadsAPIError("Threads 영상 처리가 실패했거나 상태가 불확실합니다.", stage="영상 처리",
+                                      code=state if state in ("ERROR", "EXPIRED", "PUBLISHED") else "unknown_status")
             if attempt + 1 < poll_attempts:
                 sleep(5)
         else:
-            raise ThreadsAPIError("Threads 영상 처리가 완료되지 않았습니다.")
-        published = self.transport("POST", f"{self.api_base}/me/threads_publish", headers,
-                                   {"creation_id": container_id}, self.timeout_seconds)
+            raise ThreadsAPIError("Threads 영상 처리가 완료되지 않았습니다.", stage="영상 처리", code="timeout")
+        published = request("최종 게시", "POST", "me/threads_publish", {"creation_id": container_id})
         post_id = str(published.get("id") or "").strip()
         if not post_id:
-            raise ThreadsAPIError("Threads가 게시물 ID를 반환하지 않았습니다.")
+            raise ThreadsAPIError("Threads가 게시물 ID를 반환하지 않았습니다.", stage="최종 게시", code="missing_id")
         return ThreadsPublishResult(post_id)
 
     def get_media_insights(

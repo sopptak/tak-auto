@@ -13,6 +13,7 @@ RESULT_LABELS = {
     "processing": "플랫폼에서 처리 중", "failed": "전송 실패",
     "manual": "기존 수동 게시 기록 · 중복 전송 차단", "posted": "게시 완료",
     "scheduled": "예약 확인",
+    "no_attempt": "이 영상의 접수 기록 없음",
 }
 
 
@@ -95,6 +96,8 @@ document.addEventListener("submit", async (event) => {{
     }});
     const parsed = new DOMParser().parseFromString(await response.clone().text(), "text/html");
     const main = parsed.querySelector("[data-shorts-workspace]");
+    if (!main && response.status === 403)
+      throw new Error("검토 세션이 만료됐습니다. 새 화면에서 게시 기록을 확인한 후 다시 검토하세요.");
     if (!main) throw new Error(await responseError(response, "검토 화면을 다시 열어 주세요."));
     if (!response.ok) throw new Error(main.querySelector('[role="alert"]')?.textContent || "요청을 완료하지 못했습니다.");
     const next = document.importNode(main, true);
@@ -208,6 +211,7 @@ TikTok은 2,200자와 해시태그 5개까지 적용하며, 줄인 문구는 게
 </details>
 <details><summary>썸네일 추가 (선택)</summary>{_cover_input()}</details>
 <p role="alert"></p><button type="submit" name="mode" value="public_selected"{disabled}>게시 전 검토</button>
+<button type="submit" name="mode" value="check_receipts" formnovalidate>이 영상의 게시 기록 확인</button>
 <p>다음 화면에서 영상과 채널을 확인한 뒤 게시를 승인합니다.</p>
 <details><summary>이미 TikTok에 올린 영상 기록</summary>
 <label>게시물 주소 <input type="url" name="manual_url" placeholder="https://www.tiktok.com/@계정/video/영상번호"></label>
@@ -316,7 +320,7 @@ def _result_text(row):
     return " · ".join(parts)
 
 
-def receipt(results, *, ticket="", csrf=""):
+def receipt(results, *, ticket="", csrf="", filename=""):
     items = "".join(f'<li>{LABELS[key]} · {_result_text(row)}</li>' for key, row in results.items())
     youtube = results.get("youtube") or {}
     video_id = youtube.get("id")
@@ -348,5 +352,6 @@ Instagram 릴스 목록에 이 영상이 없는 것을 확인했고, Instagram�
 <button type="submit" name="mode" value="check_tiktok_direct">TikTok 게시 상태 확인</button></form>'''
     link = tiktok.get("url")
     published = f'<p><a href="{escape(link)}" target="_blank" rel="noopener noreferrer">TikTok 영상 확인</a></p>' if link else ""
-    return (f'<section><h2 tabindex="-1">게시 결과</h2><ul>{items}</ul>{studio}{retry}{status}{published}</section>'
+    source = f'<p>{escape(filename)} · 탁자동에 저장된 채널별 기록</p>' if filename else ""
+    return (f'<section><h2 tabindex="-1">게시 결과</h2>{source}<ul>{items}</ul>{studio}{retry}{status}{published}</section>'
             '<a href="/shorts-distribution">다른 영상 검토</a>')

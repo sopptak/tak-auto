@@ -19,6 +19,7 @@ from .social_oauth import SocialOAuthClient, SocialOAuthError, TOKEN_FILE_NAME, 
 from . import buffer_tiktok
 from .social_oauth_storage import open_social_token_vault
 from .trend_publishers import InstagramPublishUncertainError
+from .threads_publisher import ThreadsAPIError
 from .publishing_queue import PermanentPublishError
 from .tiktok_publisher import TikTokAPIError, TikTokClient, TikTokPublishRejectedError
 
@@ -250,6 +251,37 @@ def _upload_key(draft, platform):
     return f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
 
 
+def read_receipts(asset, configs, store):
+    """Look up the existing per-account claims without starting a publish or a retry."""
+    identity = {"sha256": digest(asset.path), "targets": {k: account["id"] for k, account in configs.items()}}
+    results = {}
+    for platform in identity["targets"]:
+        previous = store.read_upload(_upload_key(identity, platform))
+        if platform == "tiktok":
+            manual = store.read_upload(manual_tiktok_key(identity["sha256"]))
+            if manual:
+                results[platform] = {"state": "manual", "id": manual["video_id"]}
+                continue
+        if not previous:
+            results[platform] = {"state": "no_attempt"}
+            continue
+        saved_id = previous.get("video_id")
+        row = {"state": "already_sent" if saved_id else "check_provider",
+               "id": saved_id or previous.get("request_id")}
+        if not saved_id and platform == "instagram":
+            row.update(stage=previous.get("instagram_stage", ""), reason=previous.get("instagram_code", ""))
+            if previous.get("instagram_retryable"):
+                row["state"] = "failed"
+        if not saved_id and platform == "tiktok":
+            row["reason"] = previous.get("tiktok_error", "")
+            if previous.get("tiktok_failed"):
+                row["state"] = "failed"
+        if not saved_id and platform == "threads":
+            row.update(stage=previous.get("threads_stage", ""), reason=previous.get("threads_code", ""))
+        results[platform] = row
+    return results
+
+
 def retry_youtube_cover(draft, media_store, upload_store):
     """Apply an approved cover to its recorded upload without publishing any video."""
     channel_id = draft["targets"].get("youtube")
@@ -458,6 +490,8 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                         "id": saved_id or previous.get("request_id")}
             if previous.get("tiktok_error"):
                 existing["reason"] = previous["tiktok_error"]
+            if platform == "threads" and not saved_id:
+                existing.update(stage=previous.get("threads_stage", ""), reason=previous.get("threads_code", ""))
             if (direct and not saved_id and previous.get("request_id")
                     and bool(previous.get("buffer_post")) == bool(direct.get("buffer"))):
                 existing["direct"] = True
@@ -489,6 +523,9 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                                  on_container=lambda value: store.record_instagram_container(key, value))
             else:
                 remote_id = call()
+        except ThreadsAPIError as error:
+            store.record_threads_error(key, error.stage, error.code)
+            return {"state": "check_provider", "stage": error.stage, "reason": error.code}
         except buffer_tiktok.BufferError as error:
             return {"state": "check_provider", "id": tiktok_request_id, "direct": True, "message": str(error)}
         except (InstagramPublishUncertainError, PermanentPublishError) as error:
@@ -526,5 +563,13 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
     if public:
         with ThreadPoolExecutor(max_workers=len(calls)) as pool:
             pending = {platform: pool.submit(send, platform, call) for platform, call in calls.items()}
-        return {platform: future.result() for platform, future in pending.items()}
+            results = {}
+            for platform, future in pending.items():
+                try:
+                    results[platform] = future.result()
+                except (RuntimeError, OSError, ValueError):
+                    if instagram_retry:
+                        raise
+                    results[platform] = {"state": "check_provider", "message": "접수 기록을 다시 확인하세요."}
+            return results
     return {platform: send(platform, call) for platform, call in calls.items()}

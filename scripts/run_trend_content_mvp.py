@@ -3885,7 +3885,7 @@ def create_handler():
             from content_engine import buffer_tiktok
             from content_engine.shorts_distribution import (
                 approve_tiktok, check_tiktok_direct, dispatch_review, manual_tiktok_key, open_review, prepare_review,
-                retry_youtube_cover, tiktok_review,
+                read_receipts, retry_youtube_cover, tiktok_review,
             )
             from content_engine.shorts_distribution_page import confirmation, receipt
             from scripts.review_and_send_short import digest
@@ -3933,6 +3933,11 @@ def create_handler():
             try:
                 if not approve:
                     mode = field("mode") or "selected"
+                    if mode == "check_receipts":
+                        asset = _media_asset_store().get_asset(field("asset"))
+                        results = read_receipts(asset, configs, _youtube_channel_vault().store)
+                        self._shorts_distribution_response(receipt(results, filename=asset.filename))
+                        return
                     if mode == "buffer_connect":
                         if form.get("buffer_confirm") != ["yes"] or len(form.get("buffer_key", [])) != 1:
                             raise ValueError("Buffer 연결 계정과 API 키를 확인하세요.")

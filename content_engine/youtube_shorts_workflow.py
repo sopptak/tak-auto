@@ -109,6 +109,16 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
                 (code.split("/")[0] in {"ERROR", "EXPIRED"}, stage, code, retryable, self._upload_db_key(key)),
             )
 
+    def record_threads_error(self, key, stage, code):
+        with self._connection() as connection:
+            connection.execute(
+                """update tak_auto_private.youtube_shorts_state
+                   set payload = payload || jsonb_build_object('threads_stage', %s::text, 'threads_code', %s::text),
+                       updated_at = now()
+                   where key = %s and payload->>'status' = 'uploading' and not (payload ? 'video_id')""",
+                (stage, code, self._upload_db_key(key)),
+            )
+
     def latest_tiktok_request(self) -> str | None:
         with self._connection() as connection:
             row = connection.execute(

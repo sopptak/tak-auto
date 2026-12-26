@@ -249,6 +249,36 @@ class DistributionWebTests(TestCase):
         self.assertEqual(_buffer_caption("가" * 2198 + "🙂"), "가" * 2198 + "🙂")
         self.assertEqual(_buffer_caption("가" * 2198 + "🙂🙂"), "가" * 2198 + "…")
 
+    def test_receipts_are_read_only_and_show_partial_results(self):
+        store = Mock()
+        store.read_upload.side_effect = [{"video_id": "posted-id"}, None, {"instagram_stage": "영상 처리",
+                                        "instagram_code": "timeout", "instagram_retryable": True}, None, None]
+        self.targets.pop("tiktok")
+        handler = self.handler(asset="test-asset", mode="check_receipts")
+        with patch.object(web, "_youtube_channel_vault", return_value=SimpleNamespace(store=store)), \
+                patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler._handle_shorts_distribution(approve=False)
+        send.assert_not_called()
+        store.claim_upload.assert_not_called()
+        html = handler._shorts_distribution_response.call_args.args[0]
+        self.assertIn("posted-id", html)
+        self.assertIn("접수 기록 없음", html)
+        self.assertIn("timeout", html)
+
+    def test_threads_error_keeps_instagram_result_and_does_not_leak_details(self):
+        from content_engine.threads_publisher import ThreadsAPIError
+        draft, _ = prepare_review(self.asset, ["threads", "instagram"], self.targets, "제목", "", b"x" * 32,
+                                  mode="public_selected")
+        store = Mock()
+        store.claim_upload.return_value = None
+        error = ThreadsAPIError("private", stage="영상 처리", code="timeout")
+        calls = {"threads": Mock(side_effect=error), "instagram": Mock(return_value="ig-id")}
+        with patch("content_engine.shorts_distribution.destinations", return_value=calls):
+            result = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+        self.assertEqual(result["instagram"]["id"], "ig-id")
+        self.assertNotIn("private", str(result))
+        store.record_threads_error.assert_called_once_with(_upload_key(draft, "threads"), "영상 처리", "timeout")
+
     def test_public_review_does_not_silently_drop_a_disconnected_account(self):
         del self.targets["instagram"]
         handler = self.handler(asset="test-asset", title="오늘의 1분뉴스", mode="public")
