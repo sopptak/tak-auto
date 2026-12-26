@@ -42,7 +42,7 @@ from content_engine.publishing_connections import (
 from content_engine.postgres_draft_store import PostgresDraftStore
 from content_engine.postgres_queue_store import open_publishing_queue, queue_backend
 from content_engine.postgres_document_store import DocumentStoreError, PostgresDocumentStore
-from content_engine import longform_review
+from content_engine import longform_review, longform_publish
 from content_engine.daily_news_review import DailyNewsMediaAssets, DailyNewsReviewStore
 from content_engine.social_oauth_storage import open_social_token_vault
 from content_engine.publishing_queue import QueueError, QueueStoreError, queue_dashboard
@@ -3318,6 +3318,9 @@ def create_handler():
                 remaining -= len(chunk)
 
         def _start_oauth(self, platform: str):
+            longform = platform == "youtube-longform"
+            if longform:
+                platform = "youtube_shorts"
             direct = platform == "tiktok-direct"
             if direct:
                 platform = "tiktok"
@@ -3326,7 +3329,7 @@ def create_handler():
                 return
             try:
                 if platform == "youtube_shorts":
-                    _youtube_channel_vault().get(platform)
+                    (longform_publish.vault() if longform else _youtube_channel_vault()).get(platform)
                 else:
                     _, storage_error = _read_oauth_connections()
                     if storage_error:
@@ -3336,8 +3339,9 @@ def create_handler():
                     raise SocialOAuthError("웹 연결 설정이 필요합니다: " + ", ".join(str(x) for x in setup["missing"]))
                 redirect = callback_uri(platform)
                 verifier = secrets.token_urlsafe(64)[:96] if platform == "youtube_shorts" else ""
-                state, _ = OAUTH_FLOW_REGISTRY.create(platform, redirect, verifier=verifier)
-                url = SocialOAuthClient().authorization_url(platform, redirect, state, verifier, tiktok_direct=direct)
+                state, _ = OAUTH_FLOW_REGISTRY.create(platform, redirect, verifier=verifier, purpose="longform" if longform else "")
+                oauth_env = {**os.environ, "TAK_AUTO_YOUTUBE_VISIBILITY_EDIT": "true"} if longform else None
+                url = SocialOAuthClient(environ=oauth_env).authorization_url(platform, redirect, state, verifier, tiktok_direct=direct)
                 secure = _oauth_cookie_is_secure(platform)
                 self._redirect(url, cookie=_oauth_cookie(f"tak_oauth_{platform}", state, secure=secure))
             except (SocialOAuthError, DocumentStoreError) as error:
@@ -3378,6 +3382,15 @@ def create_handler():
                     )
                     select_cookie = _oauth_cookie("tak_facebook_selection", selection_id, secure=secure)
                     self._respond(facebook_page_selection_page(selection_id, choices), cookie=[clear_cookie, select_cookie])
+                    return
+                if platform == "youtube_shorts" and flow.get("purpose") == "longform":
+                    if result["profile"].get("account_id") != longform_publish.CHANNEL_ID:
+                        raise SocialOAuthError("인생의 후반전 - 삶의 지혜 채널이 아닙니다. 다른 채널의 연결 정보를 저장하지 않았습니다.")
+                    scopes = str(result.get("scopes", "")).split()
+                    if longform_publish.EDIT_SCOPE not in scopes or "https://www.googleapis.com/auth/youtube.upload" not in scopes:
+                        raise SocialOAuthError("공개 게시·업로드 권한을 함께 승인해 주세요.")
+                    longform_publish.vault().save(platform, result["tokens"], result["profile"], scopes=str(result["scopes"]))
+                    self._redirect("/longform-review", cookie=clear_cookie)
                     return
                 vault = _youtube_channel_vault() if platform == "youtube_shorts" else _oauth_vault()
                 if platform == "tiktok":
@@ -3443,7 +3456,7 @@ def create_handler():
                 return
             if request_path == "/longform-review":
                 try:
-                    self._respond(longform_review.page(_read_json(LONGFORM_REVIEW_PATH, []), _LOCAL_CSRF_TOKEN))
+                    self._respond(longform_review.page(_read_json(LONGFORM_REVIEW_PATH, []), _LOCAL_CSRF_TOKEN, auto_mode=True, connected=longform_publish.connected()))
                 except (DocumentStoreError, OSError, ValueError):
                     self._respond(longform_review.page([], _LOCAL_CSRF_TOKEN, "검수 저장소를 열 수 없습니다. 저장소 설정을 확인하세요."), 503)
                 return
@@ -3717,20 +3730,30 @@ def create_handler():
                 if not hmac.compare_digest(field("_tak_csrf").encode(), _LOCAL_CSRF_TOKEN.encode()):
                     self._respond("검수 화면을 새로 열어 주세요.", 403)
                     return
-                with STATE_MUTATION_LOCK:
-                    records = _read_json(LONGFORM_REVIEW_PATH, [])
+                def transform(records):
                     if path.endswith("/register"):
-                        updated = longform_review.register(records, field("package"))
+                        return longform_review.register(records, field("package"))
+                    action = field("status")
+                    episode, revision = int(field("episode")), int(field("revision"))
+                    if action == "approve_publish":
+                        return longform_publish.approve(records, episode, revision, field("note"))
+                    if action in {"approved", "published"} and os.getenv("TAK_AUTO_DATA_BACKEND", "").lower() == "postgres":
+                        raise ValueError("검수실을 새로고침한 뒤 승인 및 공개 게시 버튼을 확인하세요.")
+                    return longform_review.review(records, episode, revision, action, field("note"), field("published_url"))
+                with STATE_MUTATION_LOCK:
+                    if os.getenv("TAK_AUTO_DATA_BACKEND", "").lower() == "postgres":
+                        longform_publish.store().mutate(transform)
                     else:
-                        updated = longform_review.review(records, int(field("episode")), int(field("revision")), field("status"), field("note"), field("published_url"))
-                    _write_json(LONGFORM_REVIEW_PATH, updated)
+                        if field("status") == "approve_publish":
+                            raise ValueError("비공개 게시 저장소가 필요합니다.")
+                        _write_json(LONGFORM_REVIEW_PATH, transform(_read_json(LONGFORM_REVIEW_PATH, [])))
                 self._redirect("/longform-review")
             except ValueError as error:
                 try:
                     records = _read_json(LONGFORM_REVIEW_PATH, [])
                 except (DocumentStoreError, OSError, ValueError):
                     records = []
-                self._respond(longform_review.page(records, _LOCAL_CSRF_TOKEN, str(error)), 400)
+                self._respond(longform_review.page(records, _LOCAL_CSRF_TOKEN, str(error), auto_mode=True, connected=longform_publish.connected()), 400)
             except (DocumentStoreError, OSError):
                 self._respond(longform_review.page([], _LOCAL_CSRF_TOKEN, "검수 저장에 실패했습니다. 다시 시도하세요."), 503)
 
@@ -4688,6 +4711,8 @@ def main(argv: list[str] | None = None) -> int:
     print("종료: Ctrl+C")
     server = ThreadingHTTPServer((args.host, args.port), create_handler())
     scheduler_thread, scheduler_stop = start_scheduler(QUEUE_PATH)
+    if os.getenv("TAK_AUTO_DATA_BACKEND", "").lower() == "postgres":
+        longform_publish.start_worker(scheduler_stop)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

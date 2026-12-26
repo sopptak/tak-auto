@@ -156,12 +156,12 @@ class OAuthFlowRegistry:
         self._lock = threading.Lock()
         self._now = now or (lambda: datetime.now(timezone.utc))
 
-    def create(self, platform: str, redirect_uri: str, *, verifier: str = "") -> tuple[str, dict[str, object]]:
+    def create(self, platform: str, redirect_uri: str, *, verifier: str = "", purpose: str = "") -> tuple[str, dict[str, object]]:
         if platform not in PROVIDERS:
             raise SocialOAuthError("지원하지 않는 SNS입니다.")
         state = secrets.token_urlsafe(32)
         entry = {
-            "platform": platform, "redirect_uri": redirect_uri, "verifier": verifier,
+            "platform": platform, "redirect_uri": redirect_uri, "verifier": verifier, "purpose": purpose,
             "created_at": self._now().astimezone(timezone.utc).isoformat(),
         }
         with self._lock:

@@ -5,6 +5,9 @@ on:
     paths:
       - .github/workflows/longform-render-tests.yml
       - content_engine/longform_review.py
+      - content_engine/longform_publish.py
+      - content_engine/social_oauth.py
+      - tests/test_longform_publish.py
       - tests/test_longform_review.py
       - content_engine/longform_media.py
       - scripts/render_longform_review.py
