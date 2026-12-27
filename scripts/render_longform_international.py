@@ -24,7 +24,7 @@ LANGS = {
     "zh_TW": ("zh-TW-YunJheNeural", 1800, 3600, 30*1024*1024),
     "en": ("en-US-GuyNeural", 600, 900, 14*1024*1024),
     "es": ("es-MX-JorgeNeural", 600, 900, 14*1024*1024),
-    "hi": ("hi-IN-MadhurNeural", 600, 900, 14 * 1024 * 1024),
+    "hi": ("Kokoro-82M-hm_omega", 600, 900, 14 * 1024 * 1024),
 }
 
 
@@ -81,11 +81,11 @@ async def make_narration(root, sections, language):
     voice, minimum, maximum, _=LANGS[language]
     common.VOICE=voice
     common.layout=layout
-    if language in {"zh_TW", "hi"}:
-        common.speak = speak_with_diagnostics
     if language == "hi":
-        original_chunks = common.chunks
-        common.chunks = lambda body: original_chunks(body, limit=520)
+        from longform_hindi_offline import narrate
+        return narrate(root, sections)
+    if language == "zh_TW":
+        common.speak = speak_with_diagnostics
     short=language in {"en","es","hi"}
     rate=-5 if short else -12
     for attempt in range(3):
