@@ -35,5 +35,20 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-cjk fonts-noto-core
           python -m pip install edge-tts==7.4.0 Pillow==12.0.0
+      - name: Install verified offline Hindi voice
+        if: matrix.language == 'hi'
+        run: |
+          python -m pip install kokoro-onnx==0.6.1
+          mkdir -p "$RUNNER_TEMP/kokoro-hi"
+          cd "$RUNNER_TEMP/kokoro-hi"
+          base=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1
+          curl --fail --location --retry 2 "$base/kokoro-v1.0.onnx" -o kokoro-v1.0.onnx
+          curl --fail --location --retry 2 "$base/voices-v1.0.bin" -o voices-v1.0.bin
+          echo "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a  kokoro-v1.0.onnx" | sha256sum -c -
+          echo "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  voices-v1.0.bin" | sha256sum -c -
+          echo "HINDI_KOKORO_MODEL=$PWD/kokoro-v1.0.onnx" >> "$GITHUB_ENV"
+          echo "HINDI_KOKORO_VOICES=$PWD/voices-v1.0.bin" >> "$GITHUB_ENV"
+      - name: Compile renderer
+        run: python -m py_compile scripts/render_longform_international.py scripts/longform_hindi_offline.py scripts/longform_international_layout.py
       - name: Render and return to private storage
         run: python scripts/render_longform_international.py ${{ matrix.language }}
