@@ -179,6 +179,8 @@ def main():
         raise ValueError("Unsupported language")
     language=sys.argv[1]
     item=pending(language)
+    if item.get("status")=="storage_limit":
+        raise SystemExit("Private storage capacity gate: no render attempted")
     if item.get("status")=="no_pending":
         print("No pending localized episode")
         return
