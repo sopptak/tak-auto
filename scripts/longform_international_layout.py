@@ -15,8 +15,17 @@ BRAND = {
     "zh_TW": "人生下半場 - 生活智慧 第1集",
     "en": "The Second Half of Life - Timeless Wisdom | Episode 1",
     "es": "La Segunda Mitad de la Vida - Sabiduría para Vivir | Episodio 1",
+    "hi": "जीवन का दूसरा अध्याय - जीवन की सीख | भाग 1",
 }
 CAPTIONS = {
+    "hi": {
+        "schopenhauer": "आर्थर शोपेनहावर · जीवन के चिंतक",
+        "money": "क्विंटन मैसिस · पैसे गिनता दंपती",
+        "family": "यान स्टीन · परिवार का संगीत",
+        "giving": "विन्सेंट वैन गॉग · घायल की सहायता",
+        "plans": "योहान्स वर्मीर · पत्र लिखती महिला",
+        "anger": "यान स्टीन · ताश के खेल पर विवाद",
+    },
     "ja": {
         "schopenhauer": "ショーペンハウアー · 人生の知恵を探求した哲学者",
         "money": "クエンティン・マサイス · 金を数える夫婦",
@@ -53,6 +62,11 @@ CAPTIONS = {
 
 
 def font(size, serif=True):
+    if LANGUAGE == "hi":
+        if os.name == "nt":
+            return ImageFont.truetype("C:/Windows/Fonts/Nirmala.ttc", size, index=0)
+        family = "Serif" if serif else "Sans"
+        return ImageFont.truetype(f"/usr/share/fonts/truetype/noto/Noto{family}Devanagari-Bold.ttf", size)
     if os.name == "nt":
         path = {"ja":"meiryo.ttc", "zh_TW":"msjh.ttc", "en":"georgia.ttf", "es":"georgia.ttf"}[LANGUAGE]
         if not serif and LANGUAGE in ("en","es"):
@@ -102,7 +116,7 @@ def wrap(units, f):
 def sentence_units(source,f):
     # Complete sentence boundaries, including Japanese/Chinese punctuation
     # with no following space and Western quoted sentence endings.
-    pattern=r".+?(?:[。！？]+[”’」』\x22']*|[.!?…]+[”’」』\x22']*(?=\s|$)|$)"
+    pattern=r".+?(?:[।॥。！？]+[”’」』\x22']*|[.!?…]+[”’」』\x22']*(?=\s|$)|$)"
     units=[]
     for match in re.finditer(pattern,source):
         raw=match.group()
@@ -249,7 +263,7 @@ def backdrop(path,item,key,chapter,assets_path=None):
 
 
 def write_ass(path,cues):
-    family="Noto Serif CJK TC" if LANGUAGE=="zh_TW" else "Noto Serif CJK JP"
+    family="Noto Serif Devanagari" if LANGUAGE=="hi" else ("Noto Serif CJK TC" if LANGUAGE=="zh_TW" else "Noto Serif CJK JP")
     header=f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
