@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        language: [ja, zh_TW, en, es]
+        language: [ja, hi, en, es]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,7 +33,7 @@ jobs:
       - name: Install renderer
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk fonts-noto-core
           python -m pip install edge-tts==7.4.0 Pillow==12.0.0
       - name: Render and return to private storage
         run: python scripts/render_longform_international.py ${{ matrix.language }}
