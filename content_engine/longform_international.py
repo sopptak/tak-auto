@@ -62,15 +62,39 @@ def read_upload(stream, length, language):
     return m, video
 
 
+def approved_parent(records, episode, revision):
+    """Later localized revisions must match the explicitly approved Korean source."""
+    return isinstance(records, list) and any(
+        isinstance(r, dict) and r.get("episode") == episode
+        and r.get("status") in ("approved", "published")
+        and (episode == 1 or r.get("revision") == revision)
+        for r in records)
+
+
 class InternationalStore(PostgresDocumentStore):
     def pending(self, language):
         if language not in LANGS:
             raise ValueError("Invalid language")
+        if language == "zh_TW":
+            return {"status":"no_pending"}
         with self._connection() as conn:
-            row = conn.execute("""SELECT episode,revision,title,script,logo_b64
-              FROM tak_auto_private.longform_international
-              WHERE language=%s AND status='pending' AND video IS NULL
-              ORDER BY episode,revision LIMIT 1""", (language,)).fetchone()
+            row = conn.execute("""SELECT i.episode,i.revision,i.title,i.script,i.logo_b64
+              FROM tak_auto_private.longform_international i
+              WHERE i.language=%s AND i.status='pending' AND i.video IS NULL
+                AND NOT EXISTS (SELECT 1 FROM tak_auto_private.longform_international p
+                    WHERE p.language=i.language AND p.episode=i.episode AND p.status IN ('review_ready','published'))
+                AND EXISTS (SELECT 1 FROM tak_auto_private.content_documents d
+                    CROSS JOIN LATERAL jsonb_array_elements(d.payload) e
+                    WHERE d.key='longform_review' AND e->>'episode'=i.episode::text
+                    AND e->>'status' IN ('approved','published')
+                    AND (i.episode=1 OR e->>'revision'=i.revision::text))
+              ORDER BY i.episode,i.revision LIMIT 1""", (language,)).fetchone()
+            if row:
+                total = conn.execute("""SELECT
+                    (SELECT coalesce(sum(octet_length(video)),0) FROM tak_auto_private.longform_videos)
+                    + (SELECT coalesce(sum(octet_length(video)),0) FROM tak_auto_private.longform_international)""").fetchone()[0]
+                if total + LANGS[language][3] > TOTAL_LIMIT:
+                    return {"status":"storage_limit"}
         if not row:
             return {"status":"no_pending"}
         episode, revision, title, script, logo = row
@@ -88,8 +112,15 @@ class InternationalStore(PostgresDocumentStore):
             conn.execute("SET LOCAL lock_timeout = '30s'")
             # Same parent-document row lock used by the existing Korean renderer.
             # This serializes combined-budget checks across both renderers.
-            if not conn.execute("SELECT key FROM tak_auto_private.content_documents WHERE key='longform_review' FOR UPDATE").fetchone():
+            parent = conn.execute("SELECT payload FROM tak_auto_private.content_documents WHERE key='longform_review' FOR UPDATE").fetchone()
+            if not parent:
                 return {"status":"storage_unavailable"}
+            if language == "zh_TW" or not approved_parent(parent[0], m["episode"], m["revision"]):
+                return {"status":"approval_required"}
+            if conn.execute("""SELECT 1 FROM tak_auto_private.longform_international
+                WHERE language=%s AND episode=%s AND status IN ('review_ready','published')""",
+                (language,m["episode"])).fetchone():
+                return {"status":"stale"}
             row = conn.execute("""SELECT script,status,duration_seconds,video IS NULL
                 FROM tak_auto_private.longform_international WHERE language=%s AND episode=%s AND revision=%s
                 FOR UPDATE""", (language,m["episode"],m["revision"])).fetchone()
@@ -115,6 +146,28 @@ class InternationalStore(PostgresDocumentStore):
             return conn.execute("""SELECT language,episode,revision,title,status,duration_seconds,
               coalesce(octet_length(video),0) FROM tak_auto_private.longform_international
               ORDER BY episode,language,revision DESC""").fetchall()
+
+    def dashboard_snapshot(self):
+        """Return only display metadata and byte totals, never transcripts or media."""
+        with self._connection() as conn:
+            conn.execute("SET LOCAL statement_timeout = '15s'")
+            ko = conn.execute("""SELECT 'ko',(e->>'episode')::int,(e->>'revision')::int,
+                e->>'title',e->>'status',coalesce((e->>'duration_seconds')::int,0),
+                coalesce(octet_length(v.video),0),e->>'published_url'
+                FROM tak_auto_private.content_documents d
+                CROSS JOIN LATERAL jsonb_array_elements(d.payload) e
+                LEFT JOIN tak_auto_private.longform_videos v
+                ON v.episode=(e->>'episode')::int AND v.revision=(e->>'revision')::int
+                WHERE d.key='longform_review' ORDER BY (e->>'episode')::int DESC""").fetchall()
+            intl = conn.execute("""SELECT DISTINCT ON (language,episode) language,episode,revision,title,status,
+                duration_seconds,coalesce(octet_length(video),0),published_url
+                FROM tak_auto_private.longform_international
+                ORDER BY language,episode,(status='published') DESC,revision DESC""").fetchall()
+            total = conn.execute("""SELECT
+                (SELECT coalesce(sum(octet_length(video)),0) FROM tak_auto_private.longform_videos)
+                + (SELECT coalesce(sum(octet_length(video)),0) FROM tak_auto_private.longform_international)""").fetchone()[0]
+        names=("language","episode","revision","title","status","duration","bytes","published_url")
+        return [dict(zip(names,r)) for r in [*ko,*intl]], int(total)
 
     def size(self, language, episode, revision):
         with self._connection() as conn:
