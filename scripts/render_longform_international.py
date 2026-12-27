@@ -49,10 +49,39 @@ def rate_string(rate):
     return f"{rate:+d}%"
 
 
+async def speak_zh_with_diagnostics(text, path, rate):
+    """Retry only the Taiwanese narration; never log text or raw exceptions."""
+    import edge_tts
+    async def receive():
+        boundaries = []
+        with path.open("wb") as f:
+            async for event in edge_tts.Communicate(
+                    text, common.VOICE, rate=rate, boundary="WordBoundary").stream():
+                if event["type"] == "audio":
+                    f.write(event["data"])
+                elif event["type"] == "WordBoundary":
+                    boundaries.append(event)
+        return boundaries
+    for attempt in range(4):
+        try:
+            boundaries = await asyncio.wait_for(receive(), 180)
+            if path.stat().st_size < 1000 or not boundaries:
+                raise ValueError("Empty audio or boundary metadata")
+            return boundaries
+        except Exception as error:
+            print(f"Taiwan speech attempt {attempt + 1}/4 failed: {type(error).__name__}", flush=True)
+            path.unlink(missing_ok=True)
+            if attempt == 3:
+                raise RuntimeError("Taiwan speech generation failed") from None
+            await asyncio.sleep(5 * (2 ** attempt))
+
+
 async def make_narration(root, sections, language):
     voice, minimum, maximum, _=LANGS[language]
     common.VOICE=voice
     common.layout=layout
+    if language == "zh_TW":
+        common.speak = speak_zh_with_diagnostics
     short=language in {"en","es"}
     rate=-5 if short else -12
     for attempt in range(3):
