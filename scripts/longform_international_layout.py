@@ -11,20 +11,20 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 LANGUAGE = "en"
 WIDTH, LINES, BODY_SIZE = 970, 5, 55
 BRAND = {
-    "ja": "人生の後半戦 - 生きる知恵 第1話",
-    "zh_TW": "人生下半場 - 生活智慧 第1集",
-    "en": "The Second Half of Life - Timeless Wisdom | Episode 1",
-    "es": "La Segunda Mitad de la Vida - Sabiduría para Vivir | Episodio 1",
-    "hi": "जीवन का दूसरा अध्याय - जीवन की सीख | भाग 1",
+    "ja": "人生の後半戦 - 生きる知恵 第{episode}話",
+    "zh_TW": "人生下半場 - 生活智慧 第{episode}集",
+    "en": "The Second Half of Life - Timeless Wisdom | Episode {episode}",
+    "es": "La Segunda Mitad de la Vida - Sabiduría para Vivir | Episodio {episode}",
+    "hi": "जीवन का दूसरा अध्याय - जीवन की सीख | भाग {episode}",
 }
 CAPTIONS = {
     "hi": {
-        "schopenhauer": "आर्थर शोपेनहावर · जीवन के चिंतक",
-        "money": "क्विंटन मैसिस · पैसे गिनता दंपती",
-        "family": "यान स्टीन · परिवार का संगीत",
-        "giving": "विन्सेंट वैन गॉग · घायल की सहायता",
-        "plans": "योहान्स वर्मीर · पत्र लिखती महिला",
-        "anger": "यान स्टीन · ताश के खेल पर विवाद",
+        "schopenhauer": "आर्थर शोपेनहावर - जीवन के चिंतक",
+        "money": "क्विंटन मैसिस - पैसे गिनता दंपती",
+        "family": "यान स्टीन - परिवार का संगीत",
+        "giving": "विन्सेंट वैन गॉग - घायल की सहायता",
+        "plans": "योहान्स वर्मीर - पत्र लिखती महिला",
+        "anger": "यान स्टीन - ताश के खेल पर विवाद",
     },
     "ja": {
         "schopenhauer": "ショーペンハウアー · 人生の知恵を探求した哲学者",
@@ -257,7 +257,7 @@ def backdrop(path,item,key,chapter,assets_path=None):
     d.text((95,150),chapter,font=fit(d,chapter,43,1700),fill="#ffd261")
     cap=CAPTIONS[LANGUAGE][key]
     d.text((1485,866),cap,font=fit(d,cap,28,680),anchor="mt",fill="#e0c79c")
-    brand=BRAND[LANGUAGE]
+    brand=BRAND[LANGUAGE].format(episode=int(item["episode"]))
     d.text((185,998),brand,font=fit(d,brand,30,1550),anchor="lm",fill="#e0c79c")
     art.save(path,quality=90)
 
