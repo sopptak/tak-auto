@@ -2836,7 +2836,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p class="stage-two"><a href="/performance" style="color:#d4def0">📈 전체 콘텐츠 성과 대시보드</a> · <a href="/performance/insights" style="color:#d4def0">성과 인사이트</a></p>
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
-{('<nav class="dashboard-nav" aria-label="작업 바로가기"><a href="#blog-workspace">블로그 원고</a><a href="#shorts-workspace">쇼츠 올리기</a><a href="/longform-review">롱폼 검수</a></nav><div class="dashboard-columns"><section class="dashboard-blog" id="blog-workspace" aria-label="블로그 원고"><h2>블로그 원고</h2>') if dashboard_panel else '<nav><a href="/longform-review">롱폼 검수</a></nav>'}
+{('<nav class="dashboard-nav" aria-label="작업 바로가기"><a href="#blog-workspace">블로그 원고</a><a href="#shorts-workspace">쇼츠 올리기</a><a href="/longform-review">롱폼 검수</a><a href="/longform-review/international">5개 채널 운영</a></nav><div class="dashboard-columns"><section class="dashboard-blog" id="blog-workspace" aria-label="블로그 원고"><h2>블로그 원고</h2>') if dashboard_panel else '<nav><a href="/longform-review">롱폼 검수</a><a href="/longform-review/international">5개 채널 운영</a></nav>'}
 <nav class="toolbar draft-nav free-only" aria-label="원고 작업">
 <a href="#scout-trends" data-step-link="source">1. 소재 찾기</a>
 <a href="#free-import" data-step-link="paste">2. 답변 붙여넣기</a>
@@ -3720,21 +3720,18 @@ def create_handler():
         def _international_page(self):
             if not self._require_auth():
                 return
+            from content_engine import longform_dashboard
             try:
-                items=self._international_store().list_items()
-            except (DocumentStoreError,OSError):
+                rows, total = self._international_store().dashboard_snapshot()
+            except (DocumentStoreError, OSError, ValueError):
                 self._respond("비공개 영상 저장소에 접근할 수 없습니다.",503,"text/plain; charset=utf-8")
                 return
-            cards=[]
-            for language,episode,revision,title,status,duration,size in items:
-                link=f"/longform-review/international-video/{language}/{episode}/{revision}"
-                buttons=(f'<p><a href="{link}">영상 검수</a> · <a href="{link}?download=1">MP4 다운로드</a></p>'
-                         if status in ("review_ready","published") and size>0 else "")
-                cards.append(f'<section><h2>{escape(language)} · 제{episode}화</h2><p>{escape(title)}</p>'
-                             +f'<p>{escape(status)} · {duration//60}분 {duration%60}초 · {size:,} bytes</p>'+buttons+'</section>')
-            body=''.join(cards) or '<p>등록된 외국어 영상이 없습니다.</p>'
-            html_page='<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>외국어 롱폼 검수</title><style>body{font:16px system-ui;max-width:900px;margin:24px auto;padding:0 20px;color:#172a32;background:#f5f7f8}section{background:white;border:1px solid #dce1e3;border-radius:8px;padding:16px;margin:12px 0}a{color:#244a9f}h2{font-size:19px;margin:0}</style><h1>외국어 롱폼 검수</h1><p><a href="/longform-review">한국어 검수실</a></p>'+body+'</html>'
-            self._respond(html_page,200,"text/html; charset=utf-8")
+            # Read public statistics only, using the already-authorized Korean read grant.
+            # This does not bind or authorize publication to any foreign channel.
+            metrics, error = longform_dashboard.cached_metrics(
+                rows, lambda: longform_publish.client()._get_access_token())
+            self._respond(longform_dashboard.render(rows, total, metrics, error),
+                          200, "text/html; charset=utf-8")
 
         def _serve_international_video(self,path):
             from content_engine import longform_international as intl
