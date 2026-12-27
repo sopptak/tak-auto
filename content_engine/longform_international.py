@@ -18,7 +18,7 @@ LANGS = {
     "zh_TW": ("zh-TW-YunJheNeural", 1800, 3600, 30 * 1024 * 1024),
     "en": ("en-US-GuyNeural", 600, 900, 14 * 1024 * 1024),
     "es": ("es-MX-JorgeNeural", 600, 900, 14 * 1024 * 1024),
-    "hi": ("hi-IN-MadhurNeural", 600, 900, 14 * 1024 * 1024),
+    "hi": ("Kokoro-82M-hm_omega", 600, 900, 14 * 1024 * 1024),
 }
 
 
