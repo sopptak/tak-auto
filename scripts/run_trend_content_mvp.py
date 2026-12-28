@@ -876,6 +876,30 @@ def _split_pasted_draft(text: str, include_shorts: bool = True) -> tuple[str, st
     return blog, shorts
 
 
+def _blog_copy_preview(body: str, target_id: str, author_url: str = "") -> str:
+    """Hide the optional author footer while retaining the rest of the draft verbatim."""
+    footer = re.search(
+        r"(?m)^[ \t]*(?:내 블로그|블로그 링크)[ \t]*[:：][ \t]*(https?://\S+)[ \t]*"
+        r"(?=\s*(?:해시태그[ \t]*[:：][^\n]*)?\s*\Z)", body,
+    )
+    if footer:
+        author_url = _safe_http_url(footer.group(1)) or author_url
+        body = body[:footer.start()].rstrip() + "\n\n" + body[footer.end():].lstrip()
+        body = body.strip()
+    if not author_url:
+        return f'<pre id="{target_id}">{escape(body)}</pre>'
+    before, separator, tags = body.rpartition("\n\n해시태그:")
+    if not separator:
+        before, tags = body, ""
+    link = f'<span data-blog-link hidden>\n\n내 블로그: {escape(author_url)}</span>'
+    return f'<pre id="{target_id}">{escape(before)}{link}{escape(separator + tags)}</pre>'
+
+
+def _blog_copy_choice(target_id: str) -> str:
+    return (f'<label class="blog-link-choice"><input type="checkbox" autocomplete="off" '
+            f'data-blog-link-choice="{target_id}"> 내 블로그 주소 포함</label>')
+
+
 def _append_blog_footer(body: str, blog_url: str, keyword: str) -> str:
     """Add the configured blog link and a small topic hashtag set to the blog draft."""
     footer_line = re.compile(r"^(?:[-*]\s+)?(?:\*\*\s*)?(?P<label>내 블로그|블로그 링크|해시태그|hashtags?)\s*(?:\*\*)?\s*[:：]\s*(?P<value>.*)$", re.IGNORECASE)
@@ -890,8 +914,11 @@ def _append_blog_footer(body: str, blog_url: str, keyword: str) -> str:
     keyword_tags = (word[:40] for word in re.findall(r"[가-힣A-Za-z0-9]+", keyword)
                     if word not in {"그리고", "대한민국", "오늘의", "관련한"})
     tags = list(dict.fromkeys([*suggested_tags, *keyword_tags]))[:5] or ["트렌드"]
-    return "\n\n".join(("\n".join(body_lines).strip(), f"내 블로그: {blog_url}",
-                       "해시태그: " + " ".join(f"#{tag}" for tag in tags)))
+    parts = ["\n".join(body_lines).strip()]
+    if blog_url:
+        parts.append(f"내 블로그: {blog_url}")
+    parts.append("해시태그: " + " ".join(f"#{tag}" for tag in tags))
+    return "\n\n".join(parts)
 
 
 def _saved_blog_url(previews: list[dict]) -> str:
@@ -2240,7 +2267,8 @@ def _page(
     import_values = import_values or {}
     free_mode = _free_mode()
     import_candidate_title = escape(str(import_values.get("candidate_title", [""])[0]), quote=True)
-    import_blog_url = escape(str(import_values.get("blog_url", [_saved_blog_url(previews)])[0]), quote=True)
+    saved_blog_url = _saved_blog_url(previews)
+    import_blog_url = escape(str(import_values.get("blog_url", [saved_blog_url])[0]), quote=True)
     blog_url_field = (
         f'<label>내 블로그 주소 <input name="blog_url" type="url" value="{import_blog_url}" '
         'placeholder="https://blog.naver.com/내아이디"></label>'
@@ -2648,7 +2676,9 @@ def _page(
         )
         if free_mode and review_details.strip():
             review_details = '<details><summary>원문 검토·원고 수정</summary>' + review_details + '</details>'
-        body_preview = f'<pre id="blog-{len(preview_cards)}">{escape(str(blog.get("body", "")))}</pre>'
+        copy_id = f"blog-{len(preview_cards)}"
+        author_url = _safe_http_url(preview.get("author_blog_url")) or saved_blog_url or SHORTS_BLOG_URL
+        body_preview = _blog_copy_preview(str(blog.get("body", "")), copy_id, author_url)
         if free_mode:
             body_preview = '<details><summary>본문 미리보기</summary>' + body_preview + '</details>'
         source_links = " ".join(f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener">원문 확인</a>'
@@ -2666,6 +2696,7 @@ def _page(
     <button type="button" class="secondary copy" data-copy="blog-title-{len(preview_cards)}">제목 복사</button>
     <button type="button" class="copy blog-body-copy" data-copy="blog-{len(preview_cards)}">블로그 원고 복사</button>
   </div>
+  {_blog_copy_choice(copy_id)}
   <p class="blog-title-text"><b>제목</b> <span id="blog-title-{len(preview_cards)}">{escape(blog_title)}</span></p>
   {body_preview}
   {review_details if free_mode else ''}
@@ -2712,7 +2743,9 @@ def _page(
             f'<article class="draft"><h3>{escape(title)}</h3>'
             '<p class="meta">노1에서 승인 기록만 남긴 원고입니다. 이 기록은 외부에 게시하지 않습니다.</p>'
             f'<button type="button" class="secondary copy" data-copy="legacy-approval-{index}">승인 당시 원고 복사</button>'
-            f'<pre id="legacy-approval-{index}">{escape(body)}</pre></article>'
+            + _blog_copy_choice(f"legacy-approval-{index}")
+            + _blog_copy_preview(body, f"legacy-approval-{index}", saved_blog_url or SHORTS_BLOG_URL)
+            + '</article>'
         )
     legacy_approval_html = (
         '<section class="toolbar free-only"><h2>노1 승인 기록 ' + str(len(legacy_approval_cards))
@@ -2784,6 +2817,7 @@ button.secondary{{background:#475569}}.error{{background:#fee;border:1px solid #
 .warning{{background:#fff4d9;padding:12px;border-radius:9px}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.7 inherit;background:#f7f8fb;padding:14px;border-radius:9px}}
 a{{color:#3157c8}}.draft{{border-top:1px solid var(--line);padding:10px 0}}
 .copy{{margin:6px 0}}.copy.done{{background:#16794b}}.blog-copy-actions{{display:flex;gap:8px;flex-wrap:wrap}}
+.blog-link-choice{{display:flex;align-items:center;gap:7px;margin:8px 0;cursor:pointer}}.blog-link-choice input{{width:18px;height:18px;margin:0}}
 .blog-copy-actions button{{flex:1;min-width:130px}}.preview button.blog-body-copy{{background:#16794b}}
 .blog-title-text{{margin:4px 0 8px;overflow-wrap:anywhere}}
 .free-mode .stage-two{{display:none}}
@@ -2850,10 +2884,9 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {f'<p id="free-import-error" class="error" role="alert" tabindex="-1">{escape(error)}</p>' if error and import_values else ''}
 <div class="paste-label"><label for="blog-paste">Perplexity 답변 전체</label><button type="button" id="paste-answer" hidden>붙여넣기</button></div>
 <textarea id="blog-paste" name="combined_body" maxlength="16000" rows="6" placeholder="복사한 답변을 여기에 붙여넣으세요.">{import_combined}</textarea>
-{blog_url_field if not import_blog_url else ''}
 <button type="submit">원고 저장</button>
 {import_settings}
-{f'<details><summary>내 블로그 주소 변경</summary>{blog_url_field}</details>' if import_blog_url else ''}
+<details><summary>내 블로그 주소 설정 (선택)</summary>{blog_url_field}</details>
 <details{" open" if import_blog or import_shorts else ""}><summary>원고를 따로 붙여넣기 (선택)</summary>
 <label>블로그 원고 <textarea name="blog_body" maxlength="8000" rows="8">{import_blog}</textarea></label>
 <label>쇼츠 대본 <textarea name="shorts_body" maxlength="8000" rows="8">{import_shorts}</textarea></label></details>
@@ -3092,12 +3125,31 @@ if (restorePreview) restorePreview.addEventListener("click", async () => {{
     restorePreview.disabled = false;
   }}
 }});
+document.addEventListener("change", (event) => {{
+  const option = event.target.closest("[data-blog-link-choice]");
+  if (!option) return;
+  const target = document.getElementById(option.dataset.blogLinkChoice);
+  const link = target?.querySelector("[data-blog-link]");
+  if (link) link.hidden = !option.checked;
+  const button = option.closest(".preview, .draft").querySelector('button[data-copy="' + option.dataset.blogLinkChoice + '"]');
+  if (button) {{
+    button.classList.remove("done");
+    button.textContent = button.classList.contains("blog-body-copy") ? "블로그 원고 복사" : "승인 당시 원고 복사";
+  }}
+}});
 document.addEventListener("click", async (event) => {{
   const button = event.target.closest("button.copy");
   if (!button) return;
   const target = document.getElementById(button.dataset.copy);
   if (!target) return;
-  const copied = await copyText(target.textContent);
+  let text = target.textContent;
+  const hiddenLink = target.querySelector("[data-blog-link][hidden]");
+  if (hiddenLink) {{
+    const content = target.cloneNode(true);
+    content.querySelector("[data-blog-link]").remove();
+    text = content.textContent;
+  }}
+  const copied = await copyText(text);
   button.textContent = copied ? "복사 완료" : "텍스트를 직접 선택하세요";
   button.classList.toggle("done", copied);
   if (!copied && button.classList.contains("blog-body-copy")) {{
@@ -4559,8 +4611,6 @@ def create_handler():
                     blog_url = _safe_http_url(blog_url_input) if blog_url_input else ""
                     if blog_url_input and (not blog_url or not blog_url.startswith("https://")):
                         raise ValueError("내 블로그 주소는 HTTPS 링크로 입력하세요.")
-                    if not blog_url:
-                        raise ValueError("내 블로그 주소를 한 번 입력해 주세요. 다음부터는 자동으로 채워집니다.")
                     if not 300 <= len(blog_body) <= 8000:
                         raise ValueError("블로그 원고는 300~8000자로 입력하세요.")
                     if shorts_body and not 50 <= len(shorts_body) <= 8000:

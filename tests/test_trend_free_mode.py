@@ -160,7 +160,9 @@ class FreeModeTests(unittest.TestCase):
         self.assertIn('data-copy="blog-title-0">제목 복사', page)
         self.assertIn('id="blog-title-0">게시할 &lt;제목&gt;</span>', page)
         self.assertIn('data-copy="blog-0">블로그 원고 복사', page)
-        self.assertIn('id="blog-0">게시할 본문</pre>', page)
+        self.assertIn('id="blog-0">게시할 본문<span data-blog-link hidden>', page)
+        self.assertIn('data-blog-link-choice="blog-0"> 내 블로그 주소 포함', page)
+        self.assertNotIn('checked', page.split('class="blog-link-choice"', 1)[1].split('</label>', 1)[0])
         self.assertNotIn("게시할 <제목>", page)
         self.assertIn('id="paste-answer" hidden>붙여넣기', page)
         self.assertIn('<details><summary>본문 미리보기</summary><pre id="blog-0">', page)
@@ -321,6 +323,14 @@ class FreeModeTests(unittest.TestCase):
         for invalid in ("블로그 원고\n기사만", "쇼츠 대본\n장면\n블로그 원고\n기사", "블로그 원고\n기사\n쇼츠 대본\n장면\n쇼츠 대본\n다른 장면"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 app._split_pasted_draft(invalid)
+
+    def test_optional_blog_link_preserves_tags_and_article_urls(self):
+        body = "원문 https://news.example/article\n\n내 블로그: https://blog.example/me\n\n해시태그: #뉴스"
+        preview = app._blog_copy_preview(body, "blog-0")
+        self.assertEqual(preview, '<pre id="blog-0">원문 https://news.example/article'
+                         '<span data-blog-link hidden>\n\n내 블로그: https://blog.example/me</span>'
+                         '\n\n해시태그: #뉴스</pre>')
+        self.assertEqual(app._append_blog_footer("본문", "", "주제"), "본문\n\n해시태그: #주제")
 
     def test_official_source_extraction_and_blog_footer(self):
         answer = "## 블로그 원고\n본문\n확인한 공식 원문 URL: https://publisher.example/story\n발표 날짜: 2026-11-30"
