@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 6
       matrix:
         language: [ja, hi, en, es, id, pt, de, bn, vi, fr, ta]
     steps:
