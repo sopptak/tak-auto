@@ -25,6 +25,13 @@ class ForeignPublicationTests(unittest.TestCase):
             SimpleNamespace(found=True, privacy_status="public")]
         self.build = Mock(return_value=self.client)
 
+    def test_new_authorization_targets_are_not_publishable_yet(self):
+        for code in ("id", "pt", "de", "bn", "vi", "fr", "ta"):
+            self.assertEqual(p.target(code), p.CHANNELS[code][1])
+            self.assertNotIn(code, p.PUBLISH_READY_LANGUAGES)
+            with self.assertRaises(ValueError):
+                p.validate({**self.item, "language": code})
+
     def test_exact_parent_publication(self):
         record = dict(episode=2, revision=1, status="published", published_url=p.VIDEO_PREFIX+"abcdefghijk")
         self.assertTrue(p.approved_parent([record],2,1))
@@ -105,7 +112,7 @@ class ForeignPublicationTests(unittest.TestCase):
             vault.assert_not_called()
 
     def test_language_keys_are_distinct(self):
-        self.assertEqual(len({p.job_key(l,2) for l in p.ACTIVE_LANGUAGES}),4)
+        self.assertEqual(len({p.job_key(l,2) for l in p.ACTIVE_LANGUAGES}),11)
         with self.assertRaises(ValueError):
             p.target("zh_TW")
 

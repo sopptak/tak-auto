@@ -14,17 +14,26 @@ class LongformDashboardTests(unittest.TestCase):
               row("en",video="ccccccccccc"),row("es",video="ddddddddddd"),row("hi",video="eeeeeeeeeee"),
               row("zh_TW","pending")]
         result=dash.render(rows, 0)
-        self.assertIn("5/5 게시", result)
+        self.assertIn("5/12 게시", result)
         self.assertIn("원본 정리 완료", result)
         self.assertIn("다음 회차 한국어 제작", result)
         self.assertIn("https://www.youtube.com/watch?v=eeeeeeeeeee",result)
         self.assertNotIn("/international-video/hi/1/1",result)
         self.assertNotIn("@secondhalf-wisdom-zh",result)
 
+    def test_new_channels_connection_only(self):
+        page = dash.render([], 0)
+        self.assertEqual(len(dash.CHANNELS), 12)
+        self.assertEqual(len(set(v[1] for v in dash.CHANNELS.values())), 12)
+        for code in ("id", "pt", "de", "bn", "vi", "fr", "ta"):
+            self.assertIn("/connections/oauth/youtube-longform-" + code, page)
+            self.assertNotIn(code, dash.PRODUCTION_CHANNELS)
+        self.assertIn("신규 언어 제작 준비 중", page)
+
     def test_pending_never_claims_published(self):
         result=dash.render([row("ko","pending",episode=2,size=10,title="<script>alert(1)</script>")],10)
         self.assertIn("한국어 검수 승인 대기",result)
-        self.assertIn("0/5 게시",result)
+        self.assertIn("0/12 게시",result)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;",result)
         self.assertNotIn("<script>alert(1)</script>",result)
 

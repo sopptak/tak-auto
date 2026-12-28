@@ -15,7 +15,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from .longform_dashboard import CHANNELS, VIDEO_PREFIX
+from .longform_dashboard import CHANNELS, PRODUCTION_CHANNELS, VIDEO_PREFIX
 from .longform_international import InternationalStore, LANGS
 from .longform_publish import EDIT_SCOPE, _store_args
 from .postgres_document_store import DocumentStoreError
@@ -23,7 +23,9 @@ from .social_oauth import SocialOAuthError
 from .youtube_publisher import YouTubeClient, YouTubeAPIError
 from .youtube_shorts_workflow import YouTubeChannelVault, YouTubeWorkflowStore, verified_upload_channel
 
-ACTIVE_LANGUAGES = ("ja", "en", "es", "hi")
+# OAuth allowlist is broader than the currently verified render/publish pipeline.
+ACTIVE_LANGUAGES = tuple(code for code in CHANNELS if code != "ko")
+PUBLISH_READY_LANGUAGES = tuple(code for code in PRODUCTION_CHANNELS if code != "ko")
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -138,6 +140,8 @@ def approved_parent(records, episode, revision):
 def validate(item):
     language = item["language"]
     target(language)
+    if language not in PUBLISH_READY_LANGUAGES:
+        raise ValueError("신규 언어는 아직 영상 제작 검증 중입니다.")
     voice, minimum, maximum, cap = LANGS[language]
     if (type(item["episode"]) is not int or item["episode"] < 1 or
             type(item["revision"]) is not int or item["revision"] < 1 or
