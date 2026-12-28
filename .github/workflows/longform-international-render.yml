@@ -20,9 +20,9 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
-        language: [ja, hi, en, es]
+        language: [ja, hi, en, es, id, pt, de, bn, vi, fr, ta]
     steps:
       - uses: actions/checkout@v4
         with:

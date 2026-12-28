@@ -25,6 +25,13 @@ LANGS = {
     "en": ("en-US-GuyNeural", 600, 900, 14*1024*1024),
     "es": ("es-MX-JorgeNeural", 600, 900, 14*1024*1024),
     "hi": ("Kokoro-82M-hm_omega", 600, 900, 14 * 1024 * 1024),
+    "id": ('id-ID-ArdiNeural', 600, 900, 14680064),
+    "pt": ('pt-BR-AntonioNeural', 600, 900, 14680064),
+    "de": ('de-DE-ConradNeural', 600, 900, 14680064),
+    "bn": ('bn-BD-PradeepNeural', 600, 900, 14680064),
+    "vi": ('vi-VN-NamMinhNeural', 600, 900, 14680064),
+    "fr": ('fr-FR-HenriNeural', 600, 900, 14680064),
+    "ta": ('ta-IN-ValluvarNeural', 600, 900, 14680064),
 }
 
 
@@ -84,9 +91,9 @@ async def make_narration(root, sections, language):
     if language == "hi":
         from longform_hindi_offline import narrate
         return narrate(root, sections)
-    if language == "zh_TW":
+    if language in {"zh_TW","id","pt","de","bn","vi","fr","ta"}:
         common.speak = speak_with_diagnostics
-    short=language in {"en","es","hi"}
+    short=maximum <= 900
     rate=-5 if short else -12
     for attempt in range(3):
         durations,wavs,cues,summaries=await common.narration(root,sections,rate_string(rate))
@@ -180,7 +187,8 @@ def main():
     language=sys.argv[1]
     item=pending(language)
     if item.get("status")=="storage_limit":
-        raise SystemExit("Private storage capacity gate: no render attempted")
+        print("Private storage capacity gate: deferred until space is available")
+        return
     if item.get("status")=="no_pending":
         print("No pending localized episode")
         return

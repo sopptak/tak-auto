@@ -41,12 +41,26 @@ DESCRIPTION = {
     "en": "The Second Half of Life - Timeless Wisdom. A calm narration with practical ideas for everyday life. Examples are fictional.",
     "es": "La Segunda Mitad de la Vida - Sabiduría para Vivir. Una narración tranquila con ideas prácticas para la vida diaria. Los ejemplos son ficticios.",
     "hi": "जीवन का दूसरा अध्याय - जीवन की सीख। दैनिक जीवन के लिए शांत वाचन और व्यावहारिक विचार। उदाहरण काल्पनिक हैं।",
+    "id": 'Paruh Kedua Kehidupan - Kebijaksanaan Hidup. Narasi tenang dan gagasan praktis untuk kehidupan sehari-hari. Contoh bersifat fiktif.',
+    "pt": 'A Segunda Metade da Vida - Sabedoria para Viver. Uma narração tranquila com ideias práticas para o cotidiano. Os exemplos são fictícios.',
+    "de": 'Die zweite Lebenshälfte - Lebensweisheit. Ruhige Erzählungen mit praktischen Gedanken für den Alltag. Die Beispiele sind fiktiv.',
+    "bn": 'জীবনের দ্বিতীয় অধ্যায় - জীবনের প্রজ্ঞা. দৈনন্দিন জীবনের জন্য শান্ত বর্ণনা ও বাস্তব ভাবনা। উদাহরণগুলি কাল্পনিক।',
+    "vi": 'Nửa Sau Cuộc Đời - Trí Tuệ Sống. Giọng kể nhẹ nhàng và những ý tưởng thiết thực cho cuộc sống. Các ví dụ là hư cấu.',
+    "fr": 'La seconde moitié de la vie - Sagesse de vivre. Une narration paisible et des idées pratiques pour la vie quotidienne. Les exemples sont fictifs.',
+    "ta": 'வாழ்க்கையின் இரண்டாம் பாதி - வாழ்வின் ஞானம். அன்றாட வாழ்க்கைக்கான அமைதியான உரையும் நடைமுறை சிந்தனைகளும். எடுத்துக்காட்டுகள் கற்பனையானவை.',
 }
 TAGS = {
     "ja": ["人生の知恵", "人生の後半戦", "朗読"],
     "en": ["timeless wisdom", "life lessons", "second half of life"],
     "es": ["sabiduría de vida", "lecciones de vida", "bienestar"],
     "hi": ["जीवन की सीख", "जीवन का दूसरा अध्याय", "जीवन दर्शन"],
+    "id": ['kebijaksanaan hidup', 'pelajaran hidup', 'paruh kedua kehidupan'],
+    "pt": ['sabedoria de vida', 'lições de vida', 'segunda metade da vida'],
+    "de": ['Lebensweisheit', 'Lebenslektionen', 'zweite Lebenshälfte'],
+    "bn": ['জীবনের প্রজ্ঞা', 'জীবনের শিক্ষা', 'জীবনের দ্বিতীয় অধ্যায়'],
+    "vi": ['trí tuệ sống', 'bài học cuộc sống', 'nửa sau cuộc đời'],
+    "fr": ['sagesse de vivre', 'leçons de vie', 'seconde moitié de la vie'],
+    "ta": ['வாழ்வின் ஞானம்', 'வாழ்க்கைப் பாடங்கள்', 'வாழ்க்கையின் இரண்டாம் பாதி'],
 }
 
 
@@ -164,14 +178,14 @@ class PublishStore(InternationalStore):
             rows = conn.execute("""SELECT i.language,i.episode,i.revision,i.title,i.duration_seconds,
                 octet_length(i.video),i.sha256,i.voice,i.chapters,i.youtube_video_id
                 FROM tak_auto_private.longform_international i
-                WHERE i.language IN ('ja','en','es','hi') AND i.status='review_ready' AND i.video IS NOT NULL
+                WHERE i.language = ANY(%s) AND i.status='review_ready' AND i.video IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM tak_auto_private.longform_international p
                     WHERE p.language=i.language AND p.episode=i.episode AND p.status='published')
                   AND EXISTS (SELECT 1 FROM tak_auto_private.content_documents d
                     CROSS JOIN LATERAL jsonb_array_elements(d.payload) e
                     WHERE d.key='longform_review' AND e->>'episode'=i.episode::text
                     AND e->>'revision'=i.revision::text AND e->>'status'='published')
-                ORDER BY i.episode,i.language,i.revision DESC""").fetchall()
+                ORDER BY i.episode,i.language,i.revision DESC""", (list(PUBLISH_READY_LANGUAGES),)).fetchall()
         names = ("language","episode","revision","title","duration","size","sha256","voice","chapters","video_id")
         return [dict(zip(names, r)) for r in rows]
 

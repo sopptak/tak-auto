@@ -16,6 +16,13 @@ BRAND = {
     "en": "The Second Half of Life - Timeless Wisdom | Episode {episode}",
     "es": "La Segunda Mitad de la Vida - Sabiduría para Vivir | Episodio {episode}",
     "hi": "जीवन का दूसरा अध्याय - जीवन की सीख | भाग {episode}",
+    "id": 'Paruh Kedua Kehidupan - Kebijaksanaan Hidup | Episode {episode}',
+    "pt": 'A Segunda Metade da Vida - Sabedoria para Viver | Episódio {episode}',
+    "de": 'Die zweite Lebenshälfte - Lebensweisheit | Folge {episode}',
+    "bn": 'জীবনের দ্বিতীয় অধ্যায় - জীবনের প্রজ্ঞা | পর্ব {episode}',
+    "vi": 'Nửa Sau Cuộc Đời - Trí Tuệ Sống | Tập {episode}',
+    "fr": 'La seconde moitié de la vie - Sagesse de vivre | Épisode {episode}',
+    "ta": 'வாழ்க்கையின் இரண்டாம் பாதி - வாழ்வின் ஞானம் | பகுதி {episode}',
 }
 CAPTIONS = {
     "hi": {
@@ -58,10 +65,28 @@ CAPTIONS = {
         "plans": "Johannes Vermeer · Dama escribiendo",
         "anger": "Jan Steen · Discusión durante un juego de cartas",
     },
+    "id": {'schopenhauer': 'Arthur Schopenhauer · Filsuf kebijaksanaan hidup', 'money': 'Quinten Massys · Penukar uang dan istrinya', 'family': 'Jan Steen · Konser keluarga', 'giving': 'Vincent van Gogh · Orang Samaria yang baik', 'plans': 'Johannes Vermeer · Wanita menulis surat', 'anger': 'Jan Steen · Perselisihan saat bermain kartu'},
+    "pt": {'schopenhauer': 'Arthur Schopenhauer · Filósofo da arte de viver', 'money': 'Quinten Massys · O cambista e sua mulher', 'family': 'Jan Steen · Concerto em família', 'giving': 'Vincent van Gogh · O bom samaritano', 'plans': 'Johannes Vermeer · Mulher escrevendo uma carta', 'anger': 'Jan Steen · Discussão durante um jogo de cartas'},
+    "de": {'schopenhauer': 'Arthur Schopenhauer · Philosoph der Lebenskunst', 'money': 'Quinten Massys · Der Geldwechsler und seine Frau', 'family': 'Jan Steen · Familienkonzert', 'giving': 'Vincent van Gogh · Der barmherzige Samariter', 'plans': 'Johannes Vermeer · Briefschreibende Frau', 'anger': 'Jan Steen · Streit beim Kartenspiel'},
+    "bn": {'schopenhauer': 'Arthur Schopenhauer · জীবনের প্রজ্ঞার দার্শনিক', 'money': 'Quinten Massys · মুদ্রা গণনায় দম্পতি', 'family': 'Jan Steen · পরিবারের সংগীত', 'giving': 'Vincent van Gogh · আহতকে সাহায্য', 'plans': 'Johannes Vermeer · চিঠি লিখছেন এক নারী', 'anger': 'Jan Steen · তাস খেলা নিয়ে বিবাদ'},
+    "vi": {'schopenhauer': 'Arthur Schopenhauer · Triết gia về nghệ thuật sống', 'money': 'Quinten Massys · Người đổi tiền và vợ', 'family': 'Jan Steen · Buổi hòa nhạc gia đình', 'giving': 'Vincent van Gogh · Người Samari nhân hậu', 'plans': 'Johannes Vermeer · Người phụ nữ viết thư', 'anger': 'Jan Steen · Tranh cãi khi chơi bài'},
+    "fr": {'schopenhauer': 'Arthur Schopenhauer · Philosophe de l’art de vivre', 'money': 'Quinten Massys · Le prêteur et sa femme', 'family': 'Jan Steen · Concert familial', 'giving': 'Vincent van Gogh · Le Bon Samaritain', 'plans': 'Johannes Vermeer · Femme écrivant une lettre', 'anger': 'Jan Steen · Dispute au jeu de cartes'},
+    "ta": {'schopenhauer': 'Arthur Schopenhauer · வாழ்வின் ஞானத்தை ஆராய்ந்த தத்துவஞானி', 'money': 'Quinten Massys · பணம் எண்ணும் தம்பதியர்', 'family': 'Jan Steen · குடும்ப இசை நிகழ்ச்சி', 'giving': 'Vincent van Gogh · காயமுற்றவருக்கு உதவி', 'plans': 'Johannes Vermeer · கடிதம் எழுதும் பெண்', 'anger': 'Jan Steen · சீட்டாட்டத்தில் தகராறு'},
 }
 
 
 def font(size, serif=True):
+    if LANGUAGE in ("bn","ta"):
+        if os.name == "nt":
+            return ImageFont.truetype("C:/Windows/Fonts/Nirmala.ttc", size, index=0)
+        family = "Serif" if serif else "Sans"
+        script = {"bn":"Bengali", "ta":"Tamil"}[LANGUAGE]
+        return ImageFont.truetype(f"/usr/share/fonts/truetype/noto/Noto{family}{script}-Bold.ttf", size)
+    if LANGUAGE in ("id","pt","de","vi","fr"):
+        if os.name == "nt":
+            return ImageFont.truetype("C:/Windows/Fonts/" + ("georgiab.ttf" if serif else "arialbd.ttf"), size)
+        family = "Serif" if serif else "Sans"
+        return ImageFont.truetype(f"/usr/share/fonts/truetype/noto/Noto{family}-Bold.ttf", size)
     if LANGUAGE == "hi":
         if os.name == "nt":
             return ImageFont.truetype("C:/Windows/Fonts/Nirmala.ttc", size, index=0)
@@ -263,7 +288,7 @@ def backdrop(path,item,key,chapter,assets_path=None):
 
 
 def write_ass(path,cues):
-    family="Noto Serif Devanagari" if LANGUAGE=="hi" else ("Noto Serif CJK TC" if LANGUAGE=="zh_TW" else "Noto Serif CJK JP")
+    family={"hi":"Noto Serif Devanagari", "bn":"Noto Serif Bengali", "ta":"Noto Serif Tamil", "zh_TW":"Noto Serif CJK TC", "id":"Noto Serif", "pt":"Noto Serif", "de":"Noto Serif", "vi":"Noto Serif", "fr":"Noto Serif"}.get(LANGUAGE,"Noto Serif CJK JP")
     header=f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920

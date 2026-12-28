@@ -25,10 +25,11 @@ class ForeignPublicationTests(unittest.TestCase):
             SimpleNamespace(found=True, privacy_status="public")]
         self.build = Mock(return_value=self.client)
 
-    def test_new_authorization_targets_are_not_publishable_yet(self):
+    def test_new_authorization_targets_require_valid_video(self):
         for code in ("id", "pt", "de", "bn", "vi", "fr", "ta"):
             self.assertEqual(p.target(code), p.CHANNELS[code][1])
-            self.assertNotIn(code, p.PUBLISH_READY_LANGUAGES)
+            self.assertIn(code, p.PUBLISH_READY_LANGUAGES)
+            p.validate({**self.item, "language": code, "duration": 795, "voice": p.LANGS[code][0]})
             with self.assertRaises(ValueError):
                 p.validate({**self.item, "language": code})
 

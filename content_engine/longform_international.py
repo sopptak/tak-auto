@@ -19,6 +19,13 @@ LANGS = {
     "en": ("en-US-GuyNeural", 600, 900, 14 * 1024 * 1024),
     "es": ("es-MX-JorgeNeural", 600, 900, 14 * 1024 * 1024),
     "hi": ("Kokoro-82M-hm_omega", 600, 900, 14 * 1024 * 1024),
+    "id": ('id-ID-ArdiNeural', 600, 900, 14680064),
+    "pt": ('pt-BR-AntonioNeural', 600, 900, 14680064),
+    "de": ('de-DE-ConradNeural', 600, 900, 14680064),
+    "bn": ('bn-BD-PradeepNeural', 600, 900, 14680064),
+    "vi": ('vi-VN-NamMinhNeural', 600, 900, 14680064),
+    "fr": ('fr-FR-HenriNeural', 600, 900, 14680064),
+    "ta": ('ta-IN-ValluvarNeural', 600, 900, 14680064),
 }
 
 
