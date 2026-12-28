@@ -114,8 +114,10 @@ def mib(size):
     return f"{size / 1024**2:.1f} MiB"
 
 
-def render(rows, total_bytes, metrics=None, metrics_error=False):
+def render(rows, total_bytes, metrics=None, metrics_error=False, *, connections=None, publication_states=None):
     metrics = metrics or {}
+    connections = connections or {}
+    publication_states = publication_states or {}
     active = [r for r in rows if r["language"] in CHANNELS]
     published = [r for r in active if r["status"] == "published" and verified_id(r.get("published_url"))]
     latest = max((r["episode"] for r in active), default=0)
@@ -126,6 +128,8 @@ def render(rows, total_bytes, metrics=None, metrics_error=False):
         next_step = "한국어 검수 승인 대기"
     elif len({r["language"] for r in published if r["episode"] == latest}) == len(CHANNELS):
         next_step = "다음 회차 한국어 제작"
+    elif any(r["language"] != "ko" and r["episode"] == latest and r["status"] == "review_ready" for r in active):
+        next_step = "외국어 채널 연결 및 자동 게시"
     elif remaining < BATCH_BUDGET:
         next_step = "저장 공간 확인 후 외국어 제작"
     else:
@@ -139,12 +143,18 @@ def render(rows, total_bytes, metrics=None, metrics_error=False):
         state = STATUS.get(current["status"], "확인 필요") if current else "원고 등록 대기"
         if code != "ko" and not current and not approved:
             state = "한국어 승인 대기"
+        connection = ""
+        if code != "ko":
+            if current and current["status"] == "review_ready":
+                state = publication_states.get((code, latest), "자동 게시 대기" if connections.get(code) else "채널 연결 대기")
+            connection = (f'<p class="note">{"자동 게시 연결 완료" if connections.get(code) else "자동 게시 연결 필요"}</p>'
+                          + _link("/connections/oauth/youtube-longform-"+code, "채널 다시 연결" if connections.get(code) else "채널 연결"))
         channels.append(f'<section class="channel"><div class="channel-head"><h2>{lang}</h2><span>{escape(length)}</span></div>'
                         f'<p class="handle">{escape(handle)}</p><div class="counts"><div><small>구독자</small><strong>{number(cstats.get("subscribers"))}</strong></div>'
                         f'<div><small>채널 누적 조회수</small><strong>{number(cstats.get("views"))}</strong></div>'
                         f'<div><small>게시 회차</small><strong>{len(own_public)}</strong></div></div>'
                         f'<p class="state">{escape(state)}</p><div class="links">{_link("https://www.youtube.com/channel/"+cid,"채널")}'
-                        f'{_link("https://studio.youtube.com/channel/"+cid+"/analytics/tab-overview/period-default","Studio 분석")}</div></section>')
+                        f'{_link("https://studio.youtube.com/channel/"+cid+"/analytics/tab-overview/period-default","Studio 분석")}</div>{connection}</section>')
     episodes = []
     for ep in sorted({r["episode"] for r in active}, reverse=True):
         ep_rows = [r for r in active if r["episode"]==ep]
@@ -160,6 +170,8 @@ def render(rows, total_bytes, metrics=None, metrics_error=False):
                 continue
             r=current; vid=verified_id(r.get("published_url")); stat=metrics.get("videos",{}).get(vid,{})
             state=STATUS.get(r["status"],"확인 필요")
+            if code!="ko" and r["status"]=="review_ready":
+                state=publication_states.get((code, ep), "자동 게시 대기" if connections.get(code) else "채널 연결 대기")
             links=[]
             if r["status"]=="published" and vid:
                 links.append(_link(VIDEO_PREFIX+vid,"게시 영상"))
@@ -189,4 +201,4 @@ def render(rows, total_bytes, metrics=None, metrics_error=False):
 </style><main><nav><a href="/">탁자동</a><a href="/longform-review">한국어 검수</a><strong>5개 채널 운영</strong></nav><h1>인생의 후반전 · 통합 운영</h1><p class="muted">{metric_note} · 클릭률·시청 지속시간은 각 채널 Studio에서 확인</p>
 <div class="summary"><div class="panel"><small>총 공개 게시 기록</small><strong>{len(published)}편</strong></div><div class="panel"><small>다음 작업</small><strong style="font-size:20px">{escape(next_step)}</strong><p class="note">외국어는 한국어 승인 후에만 제작</p></div><div class="panel"><small>비공개 영상 저장 공간</small><strong>{mib(total_bytes)} / 128 MiB</strong><div class="bar"><span style="width:{percent:.2f}%"></span></div><p class="note">잔여 {mib(remaining)} · 게시 후 검수용 원본 정리, 게시 영상 및 기록 보존</p></div></div>
 <div class="channels">{"".join(channels)}</div>{''.join(episodes) or '<section class="panel">등록된 회차가 없습니다.</section>'}
-<p class="note">제작·게시 상태는 탁자동의 확인된 저장 기록입니다. 공개 통계는 YouTube에서 확인 가능한 값만 표시하며, “—”는 미수집입니다. 외국어 자동 공개 게시 연결은 아직 준비 중입니다. 중국어는 운영 중단 상태로 집계에서 제외합니다.</p></main></html>"""
+<p class="note">제작·게시 상태는 탁자동의 확인된 저장 기록입니다. 공개 통계는 YouTube에서 확인 가능한 값만 표시하며, “—”는 미수집입니다. 한국어 공개 게시 완료 후 연결한 외국어 채널은 별도 검수 없이 자동 공개됩니다. 채널별 연결은 최초 한 번 필요하며, 공개 여부 확인 후 게시 완료로 표시합니다. 중국어는 운영 중단 상태로 집계에서 제외합니다.</p></main></html>"""

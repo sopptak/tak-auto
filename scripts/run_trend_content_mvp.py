@@ -42,7 +42,7 @@ from content_engine.publishing_connections import (
 from content_engine.postgres_draft_store import PostgresDraftStore
 from content_engine.postgres_queue_store import open_publishing_queue, queue_backend
 from content_engine.postgres_document_store import DocumentStoreError, PostgresDocumentStore
-from content_engine import longform_review, longform_publish
+from content_engine import longform_review, longform_publish, longform_international_publish
 from content_engine.daily_news_review import DailyNewsMediaAssets, DailyNewsReviewStore
 from content_engine.social_oauth_storage import open_social_token_vault
 from content_engine.publishing_queue import QueueError, QueueStoreError, queue_dashboard
@@ -3318,7 +3318,11 @@ def create_handler():
                 remaining -= len(chunk)
 
         def _start_oauth(self, platform: str):
-            longform = platform == "youtube-longform"
+            intl_language = platform.removeprefix("youtube-longform-") if platform.startswith("youtube-longform-") else ""
+            if intl_language and intl_language not in longform_international_publish.ACTIVE_LANGUAGES:
+                self._respond("지원하지 않는 외국어 채널입니다.", 404, "text/plain; charset=utf-8")
+                return
+            longform = platform == "youtube-longform" or bool(intl_language)
             if longform:
                 platform = "youtube_shorts"
             direct = platform == "tiktok-direct"
@@ -3329,7 +3333,9 @@ def create_handler():
                 return
             try:
                 if platform == "youtube_shorts":
-                    (longform_publish.vault() if longform else _youtube_channel_vault()).get(platform)
+                    connection_vault = (longform_international_publish.vault(intl_language) if intl_language
+                                        else longform_publish.vault() if longform else _youtube_channel_vault())
+                    connection_vault.get(platform)
                 else:
                     _, storage_error = _read_oauth_connections()
                     if storage_error:
@@ -3339,7 +3345,8 @@ def create_handler():
                     raise SocialOAuthError("웹 연결 설정이 필요합니다: " + ", ".join(str(x) for x in setup["missing"]))
                 redirect = callback_uri(platform)
                 verifier = secrets.token_urlsafe(64)[:96] if platform == "youtube_shorts" else ""
-                state, _ = OAUTH_FLOW_REGISTRY.create(platform, redirect, verifier=verifier, purpose="longform" if longform else "")
+                purpose = "longform-intl:" + intl_language if intl_language else "longform" if longform else ""
+                state, _ = OAUTH_FLOW_REGISTRY.create(platform, redirect, verifier=verifier, purpose=purpose)
                 oauth_env = {**os.environ, "TAK_AUTO_YOUTUBE_VISIBILITY_EDIT": "true"} if longform else None
                 url = SocialOAuthClient(environ=oauth_env).authorization_url(platform, redirect, state, verifier, tiktok_direct=direct)
                 secure = _oauth_cookie_is_secure(platform)
@@ -3382,6 +3389,11 @@ def create_handler():
                     )
                     select_cookie = _oauth_cookie("tak_facebook_selection", selection_id, secure=secure)
                     self._respond(facebook_page_selection_page(selection_id, choices), cookie=[clear_cookie, select_cookie])
+                    return
+                if platform == "youtube_shorts" and str(flow.get("purpose", "")).startswith("longform-intl:"):
+                    language = str(flow["purpose"]).removeprefix("longform-intl:")
+                    longform_international_publish.save_connection(language, result)
+                    self._redirect("/longform-review/international", cookie=clear_cookie)
                     return
                 if platform == "youtube_shorts" and flow.get("purpose") == "longform":
                     if result["profile"].get("account_id") != longform_publish.CHANNEL_ID:
@@ -3730,7 +3742,11 @@ def create_handler():
             # This does not bind or authorize publication to any foreign channel.
             metrics, error = longform_dashboard.cached_metrics(
                 rows, lambda: longform_publish.client()._get_access_token())
-            self._respond(longform_dashboard.render(rows, total, metrics, error),
+            connections = {language: longform_international_publish.connected(language)
+                           for language in longform_international_publish.ACTIVE_LANGUAGES}
+            states = longform_international_publish.publication_status(rows)
+            self._respond(longform_dashboard.render(rows, total, metrics, error,
+                                                    connections=connections, publication_states=states),
                           200, "text/html; charset=utf-8")
 
         def _serve_international_video(self,path):
@@ -4838,6 +4854,7 @@ def main(argv: list[str] | None = None) -> int:
     scheduler_thread, scheduler_stop = start_scheduler(QUEUE_PATH)
     if os.getenv("TAK_AUTO_DATA_BACKEND", "").lower() == "postgres":
         longform_publish.start_worker(scheduler_stop)
+        longform_international_publish.start_worker(scheduler_stop)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
