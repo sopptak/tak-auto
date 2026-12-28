@@ -286,16 +286,21 @@ def _write_mp4(db, item, path):
         raise ValueError("MP4 digest mismatch")
 
 
-def _job(db, item, build_client=client):
+def _job(db, item, build_client=client, report=lambda stage: None):
+    report('validation')
     validate(item)
+    report('parent_eligibility')
     if not db.eligible(item):
+        report('parent_not_eligible')
         return
     lang = item["language"]
+    report('existing_claim')
     state = db.state(item)
     if state and (not _state_matches(state, item) or state.get("status") != "private_processing"):
         return  # durable claim, uncertain upload, or any other non-retryable state
     if not state and item.get("video_id"):
         return  # untracked existing YouTube ID: never upload another copy
+    report('channel_identity')
     c = build_client(lang)
     # Verify actual selected channel at use time even if an injected client is provided.
     if c.get_channel_profile().channel_id != target(lang):
@@ -306,22 +311,29 @@ def _job(db, item, build_client=client):
             raise ValueError("Invalid description")
         with tempfile.TemporaryDirectory(prefix="tak-intl-publish-") as d:
             path = Path(d) / "approved.mp4"
+            report('verify_mp4')
             _write_mp4(db, item, path)
+            report('claim')
             if not db.claim(item):
+                report('claim_not_granted')
                 return
             try:
+                report('upload_private')
                 result = c.upload_short(path, title=item["title"], description=body,
                     privacy_status="private", category_id="27", tags=TAGS[lang])
                 video_id = result.video_id
+                report('record_video_id')
                 db.record_id(item, video_id)
             except (ValueError, OSError, YouTubeAPIError, DocumentStoreError):
                 # The upload may have reached YouTube. Never automatically retry.
+                report('upload_uncertain')
                 db.flag(item, "uploading", "upload_uncertain")
                 return
     else:
         video_id = state.get("video_id", "")
         if not VIDEO_ID.fullmatch(video_id) or item.get("video_id") != video_id:
             return
+    report('check_processing')
     st = c.get_video_status(video_id)
     if not st.found:
         return
@@ -335,9 +347,11 @@ def _job(db, item, build_client=client):
     # make_video_public checks the exact video's snippet.channelId even when
     # already public; never trust a public flag alone. Auto-generated frame is
     # used rather than forcing a custom thumbnail on unverified channels.
+    report('make_public')
     c.make_video_public(video_id, target(lang))
     st = c.get_video_status(video_id)
     if st.found and st.privacy_status == "public":
+        report('record_publication')
         db.finish(item, video_id)
 
 
@@ -357,20 +371,30 @@ def publication_status(rows):
 
 def start_worker(stop):
     def run():
+        print("Foreign longform worker started", flush=True)
         while not stop.is_set():
             try:
                 db = store()
                 for item in db.candidates():
                     if stop.is_set():
                         break
+                    language, episode = item["language"], item["episode"]
+                    stage = "connection"
+                    def report(value):
+                        nonlocal stage
+                        stage = value
+                        print(f"Foreign longform {language} ep{episode}: {stage}", flush=True)
                     try:
-                        if connected(item["language"]):
-                            _job(db, item)
-                    except (DocumentStoreError, ValueError, KeyError, SocialOAuthError, YouTubeAPIError, OSError):
-                        # Never log token or transcript; other channels continue.
+                        if connected(language):
+                            _job(db, item, report=report)
+                        else:
+                            report("connection_unavailable")
+                    except (DocumentStoreError, ValueError, KeyError, SocialOAuthError, YouTubeAPIError, OSError) as error:
+                        # Log only safe metadata and exception class, never exception text.
+                        print(f"Foreign longform {language} ep{episode}: {stage} failed ({type(error).__name__})", flush=True)
                         continue
-            except (DocumentStoreError, ValueError, OSError):
-                pass
+            except (DocumentStoreError, ValueError, OSError) as error:
+                print(f"Foreign longform candidate scan failed ({type(error).__name__})", flush=True)
             stop.wait(45)
     thread = threading.Thread(target=run, name="longform-international-publisher", daemon=True)
     thread.start()
