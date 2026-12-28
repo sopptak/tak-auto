@@ -15,14 +15,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      languages: ${{ steps.select.outputs.languages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate request and select languages
+        id: select
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          request = Path(".github/longform-international-render-request.txt").read_text(encoding="utf-8").strip()
+          match = re.fullmatch(r"render-\d{4}-\d{2}-\d{2}-episode-\d+-([a-z]{2}(?:-[a-z]{2}){0,5})-r\d+", request)
+          if not match:
+              raise SystemExit("Invalid international render request format")
+          languages = match.group(1).split("-")
+          permitted = {"ja", "hi", "en", "es", "id", "pt", "de", "bn", "vi", "fr", "ta"}
+          if len(languages) != len(set(languages)) or not set(languages) <= permitted:
+              raise SystemExit("Unsupported or duplicate language in render request")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("languages=" + json.dumps(languages, separators=(",", ":")) + "\n")
+          print("Selected languages:", ", ".join(languages))
+          PY
+
   render:
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 50
     strategy:
       fail-fast: false
       max-parallel: 6
       matrix:
-        language: [ja, hi, en, es, id, pt, de, bn, vi, fr, ta]
+        language: ${{ fromJSON(needs.plan.outputs.languages) }}
     steps:
       - uses: actions/checkout@v4
         with:
