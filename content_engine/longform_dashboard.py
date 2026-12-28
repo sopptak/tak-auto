@@ -8,6 +8,8 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .longform_media import TOTAL_LIMIT
+
 CHANNELS = {
     "ko": ("한국어", "UCkiolKmHO1q-jhuq4YNhdCg", "@secondhalf-wisdom-d7t", "30~60분"),
     "ja": ("일본어", "UCVKPpFOHW3oIzwcLltCzODA", "@secondhalf-wisdom-jp", "30~60분"),
@@ -26,7 +28,7 @@ CHANNELS = {
 PRODUCTION_CHANNELS = tuple(CHANNELS)
 VIDEO_PREFIX = "https://www.youtube.com/watch?v="
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
-LIMIT = 128 * 1024 * 1024
+LIMIT = TOTAL_LIMIT
 BATCH_BUDGET = 14 * 1024 * 1024
 STATUS = {"pending": "제작/검수 대기", "revision": "수정 요청", "approved": "검수 승인",
           "review_ready": "영상 제작 완료", "published": "게시 완료"}
@@ -210,6 +212,6 @@ def render(rows, total_bytes, metrics=None, metrics_error=False, *, connections=
 <style>
 *{{box-sizing:border-box}}body{{margin:0;background:#f3f6f9;color:#142737;font:15px system-ui,sans-serif}}main{{max-width:1360px;margin:auto;padding:24px}}nav,.links{{display:flex;flex-wrap:wrap;gap:12px}}a{{color:#2854b6;text-decoration:none;font-weight:650}}a:hover{{text-decoration:underline}}nav{{margin-bottom:24px}}h1{{font-size:30px;margin:0 0 8px}}h2{{font-size:19px;margin:0}}p{{margin:8px 0}}small,.handle,.muted{{color:#657587}}.summary{{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:12px;margin:20px 0}}.panel,.channel,.episode{{background:#fff;border:1px solid #dce3ea;border-radius:11px;padding:18px}}.summary strong{{display:block;font-size:26px;margin:6px 0}}.bar{{height:8px;border-radius:8px;background:#e6edf2;overflow:hidden}}.bar span{{display:block;height:100%;background:#426f89}}.channels{{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:20px 0}}.channel-head{{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center}}.channel-head span{{font-size:12px;color:#657587}}.handle{{font-size:12px;overflow-wrap:anywhere}}.counts{{display:grid;grid-template-columns:1fr;gap:8px;margin:18px 0}}.counts small,.counts strong{{display:block}}.counts strong{{font-size:20px}}.state,.good{{color:#17694e;font-weight:650}}.episode{{margin:16px 0}}.episode h2 span{{font-size:13px;color:#657587;margin-left:10px}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;margin-top:12px;min-width:880px;text-align:left}}th,td{{vertical-align:top;border-bottom:1px solid #e4e9f0;padding:12px 8px}}thead th{{color:#657587;font-size:13px}}tbody th{{width:29%}}tbody th small{{display:block;font-weight:400;margin-top:4px;overflow-wrap:anywhere}}td .links{{gap:6px 12px}}.note{{font-size:13px;color:#52647a;line-height:1.55}}@media(max-width:1100px){{.channels{{grid-template-columns:repeat(3,minmax(0,1fr))}}}}@media(max-width:650px){{main{{padding:14px}}.summary,.channels{{grid-template-columns:1fr 1fr}}.summary .panel:last-child{{grid-column:1/-1}}.counts strong{{font-size:18px}}}}
 </style><main><nav><a href="/">탁자동</a><a href="/longform-review">한국어 검수</a><strong>{len(CHANNELS)}개 채널 운영</strong></nav><h1>인생의 후반전 · 통합 운영</h1><p class="muted">{metric_note} · 클릭률·시청 지속시간은 각 채널 Studio에서 확인</p>
-<div class="summary"><div class="panel"><small>총 공개 게시 기록</small><strong>{len(published)}편</strong></div><div class="panel"><small>다음 작업</small><strong style="font-size:20px">{escape(next_step)}</strong><p class="note">외국어는 한국어 승인 후에만 제작 · 신규 7개 언어는 연결 후 렌더러 검증 필요</p></div><div class="panel"><small>비공개 영상 저장 공간</small><strong>{mib(total_bytes)} / 128 MiB</strong><div class="bar"><span style="width:{percent:.2f}%"></span></div><p class="note">잔여 {mib(remaining)} · 게시 후 검수용 원본 정리, 게시 영상 및 기록 보존</p></div></div>
+<div class="summary"><div class="panel"><small>총 공개 게시 기록</small><strong>{len(published)}편</strong></div><div class="panel"><small>다음 작업</small><strong style="font-size:20px">{escape(next_step)}</strong><p class="note">외국어는 한국어 승인 후에만 제작 · 신규 7개 언어는 연결 후 렌더러 검증 필요</p></div><div class="panel"><small>비공개 영상 저장 공간</small><strong>{mib(total_bytes)} / {LIMIT // (1024 * 1024)} MiB</strong><div class="bar"><span style="width:{percent:.2f}%"></span></div><p class="note">잔여 {mib(remaining)} · 게시 후 검수용 원본 정리, 게시 영상 및 기록 보존</p></div></div>
 <div class="channels">{"".join(channels)}</div>{''.join(episodes) or '<section class="panel">등록된 회차가 없습니다.</section>'}
 <p class="note">제작·게시 상태는 탁자동의 확인된 저장 기록입니다. 공개 통계는 YouTube에서 확인 가능한 값만 표시하며, “—”는 미수집입니다. 한국어 공개 게시 완료 후 제작 지원이 활성화된 외국어 채널은 별도 검수 없이 자동 공개됩니다. 신규 언어도 원고 등록 후 순차 제작하며 영상 검증을 통과해야 게시됩니다. 채널별 연결은 최초 한 번 필요하며, 공개 여부 확인 후 게시 완료로 표시합니다. 중국어는 운영 중단 상태로 집계에서 제외합니다.</p></main></html>"""

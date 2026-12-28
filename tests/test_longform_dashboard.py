@@ -52,6 +52,12 @@ class LongformDashboardTests(unittest.TestCase):
         self.assertNotIn("bbbbbbbbbbb",metrics["videos"])
         self.assertIsNone(dash.verified_id("https://evil.example/watch?v=aaaaaaaaaaa"))
 
+    def test_shared_storage_budget(self):
+        from content_engine.longform_media import TOTAL_LIMIT
+        self.assertEqual(TOTAL_LIMIT, 256 * 1024 * 1024)
+        self.assertEqual(dash.LIMIT, TOTAL_LIMIT)
+        self.assertIn('/ 256 MiB', dash.render([], 0))
+
     def test_storage_gate_label(self):
         result=dash.render([row("ko","approved",episode=2)],dash.LIMIT-100)
         self.assertIn("저장 공간 확인 후 외국어 제작",result)

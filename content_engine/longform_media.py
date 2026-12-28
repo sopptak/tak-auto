@@ -13,7 +13,7 @@ REF = "refs/heads/codex/phase1-ui-simplification"
 WORKFLOW = "sopptak/tak-auto/.github/workflows/longform-render.yml@" + REF
 PUBLIC_URL = "https://tak-auto-trend-factory.onrender.com"
 MAX_VIDEO = 48 * 1024 * 1024
-TOTAL_LIMIT = 128 * 1024 * 1024
+TOTAL_LIMIT = 256 * 1024 * 1024
 
 
 def authorize(header):
