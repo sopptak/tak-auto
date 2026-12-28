@@ -8,6 +8,9 @@ import re
 CAPTION_SIZE = 57
 CAPTION_WIDTH = 975
 CAPTION_LINES = 5
+TITLE_SIZE = 52
+CHAPTER_SIZE = 72
+HEADER_WIDTH = 1700
 
 
 def caption_font():
@@ -136,6 +139,16 @@ def display_chapter(title):
     return title
 
 
+def header_size(value, maximum, minimum=40):
+    from PIL import ImageFont
+    p="C:/Windows/Fonts/NotoSansKR-VF.ttf" if os.name=="nt" else "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+    for size in range(maximum, minimum-1, -1):
+        font=ImageFont.truetype(p,size,index=0 if os.name=="nt" else 1)
+        if font.getlength(value)<=HEADER_WIDTH:
+            return size
+    raise ValueError("Fixed chapter/header text too long")
+
+
 def write_ass(path,cues,title,chapter,episode,duration):
     header="""[Script Info]
 ScriptType: v4.00+
@@ -147,23 +160,22 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Narration,Noto Serif CJK KR,57,&H0061D2FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,4,95,840,0,1
-Style: Title,Noto Sans CJK KR,64,&H00EBF9FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,7,95,95,0,1
-Style: Chapter,Noto Sans CJK KR,43,&H0061D2FF,&H0061D2FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,7,95,95,0,1
+Style: Title,Noto Sans CJK KR,52,&H00EBF9FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,7,95,95,0,1
+Style: Chapter,Noto Sans CJK KR,72,&H0061D2FF,&H0061D2FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,7,95,95,0,1
 Style: Brand,Noto Sans CJK KR,30,&H00B1D5F3,&H00B1D5F3,&H00131517,&H00131517,0,0,0,0,100,100,0,0,1,1,0,4,183,95,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+    chapter=display_chapter(chapter)
+    title_size=header_size(title,TITLE_SIZE)
+    chapter_size=header_size(chapter,CHAPTER_SIZE)
     lines=[
-        f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Title,,0,0,0,,{{\\an7\\pos(95,53)}}{ass_safe(title)}",
-        f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Chapter,,0,0,0,,{{\\an7\\pos(95,150)}}{ass_safe(display_chapter(chapter))}",
+        f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Title,,0,0,0,,{{\\an7\\pos(95,45)\\fs{title_size}}}{ass_safe(title)}",
+        f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Chapter,,0,0,0,,{{\\an7\\pos(95,132)\\fs{chapter_size}\\fad(300,0)}}{ass_safe(chapter)}",
+        f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Chapter,,0,0,0,,{{\\an7\\pos(95,225)\\bord0\\shad0\\p1\\fad(300,0)}}m 0 0 l 175 0 175 4 0 4{{\\p0}}",
         f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Brand,,0,0,0,,{{\\an4\\pos(185,998)}}인생의 후반전 - 삶의 지혜 제{episode}화",
     ]
-    from PIL import ImageFont
-    p="C:/Windows/Fonts/NotoSansKR-VF.ttf" if os.name=="nt" else "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
-    for value,size in [(title,64),(display_chapter(chapter),43)]:
-        font=ImageFont.truetype(p,size,index=0 if os.name=="nt" else 1)
-        if font.getlength(value)>1700: raise ValueError("Fixed chapter/header text too long")
     for a,b,phrase in cues:
         lines.append(f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{{\\an4\\pos(95,580)}}{phrase}")
     path.write_text(header+"\n".join(lines)+"\n",encoding="utf-8")

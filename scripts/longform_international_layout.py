@@ -252,10 +252,10 @@ def display_title(item):
     return next(line[2:].strip() for line in item["script"].splitlines() if line.startswith("# "))
 
 
-def fit(draw,value,size,width,serif=False):
+def fit(draw,value,size,width,serif=False,max_height=None):
     while size>=20:
         f=font(size,serif)
-        if draw.textlength(value,font=f)<=width:
+        if draw.textlength(value,font=f)<=width and (max_height is None or draw.textbbox((0,0),value,font=f)[3]<=max_height):
             return f
         size-=1
     raise ValueError("Header does not fit")
@@ -278,8 +278,9 @@ def backdrop(path,item,key,chapter,assets_path=None):
     ImageDraw.Draw(mask).ellipse((0,0,71,71),fill=255)
     art.paste(logo,(95,962),mask)
     t=display_title(item)
-    d.text((95,53),t,font=fit(d,t,64,1700),fill="#fff9eb")
-    d.text((95,150),chapter,font=fit(d,chapter,43,1700),fill="#ffd261")
+    d.text((95,45),t,font=fit(d,t,52,1700),fill="#fff9eb")
+    d.text((95,132),chapter,font=fit(d,chapter,72,1700,max_height=82),fill="#ffd261")
+    d.rectangle((95,225,270,229),fill="#ffd261")
     cap=CAPTIONS[LANGUAGE][key]
     d.text((1485,866),cap,font=fit(d,cap,28,680),anchor="mt",fill="#e0c79c")
     brand=BRAND[LANGUAGE].format(episode=int(item["episode"]))
