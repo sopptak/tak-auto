@@ -57,6 +57,29 @@ def rate_string(rate):
     return f"{rate:+d}%"
 
 
+class LocalizedSpeechError(RuntimeError):
+    """A recoverable speech request exhausted its bounded retries."""
+
+
+def split_failed_chunk(text):
+    """Prefer sentence boundaries near the middle; never remove spoken words."""
+    if len(text) < 90:
+        return None
+    lower, upper = len(text) // 3, len(text) * 2 // 3
+    candidates = [
+        m.end() for m in re.finditer(r"[.!?。！？।]\s*", text)
+        if lower <= m.end() <= upper
+    ]
+    if not candidates:
+        candidates = [m.start() for m in re.finditer(r"\s+", text)
+                      if lower <= m.start() <= upper]
+    if not candidates:
+        return None
+    cut = min(candidates, key=lambda p: abs(p - len(text) / 2))
+    left, right = text[:cut].strip(), text[cut:].strip()
+    return (left, right) if left and right else None
+
+
 async def speak_with_diagnostics(text, path, rate):
     """Retry localized speech; log only exception classes, never private prose."""
     import edge_tts
@@ -70,6 +93,7 @@ async def speak_with_diagnostics(text, path, rate):
                 elif event["type"] == "WordBoundary":
                     boundaries.append(event)
         return boundaries
+    waits = (8, 20, 45)
     for attempt in range(4):
         try:
             boundaries = await asyncio.wait_for(receive(), 180)
@@ -80,9 +104,62 @@ async def speak_with_diagnostics(text, path, rate):
             print(f"Localized speech attempt {attempt + 1}/4 failed: {type(error).__name__}", flush=True)
             path.unlink(missing_ok=True)
             if attempt == 3:
+                if type(error).__name__ in {"NoAudioReceived", "TimeoutError", "ValueError"}:
+                    raise LocalizedSpeechError("Localized speech generation exhausted retries") from None
                 raise RuntimeError("Localized speech generation failed") from None
-            await asyncio.sleep(5 * (2 ** attempt))
+            await asyncio.sleep(waits[attempt])
 
+
+async def speech_parts(text, path, rate, depth=0):
+    """Keep completed audio; recover a failed chunk with bounded smaller requests."""
+    try:
+        return [(text, path, await speak_with_diagnostics(text, path, rate))]
+    except LocalizedSpeechError:
+        halves = split_failed_chunk(text) if depth < 3 else None
+        if not halves:
+            raise
+        print(f"Recovering failed speech chunk: {len(text)} chars, split depth {depth + 1}/3", flush=True)
+        await asyncio.sleep(12)
+        pieces = []
+        for index, part in enumerate(halves):
+            child = path.with_name(f"{path.stem}-s{index}{path.suffix}")
+            pieces.extend(await speech_parts(part, child, rate, depth + 1))
+        return pieces
+
+
+async def localized_narration(root, sections, rate):
+    """Use exact returned word timings for each recovered part, not estimates."""
+    import wave
+    durations, chapter_wavs, chapter_cues, chapter_summaries = [], [], [], []
+    for i, (title, body) in enumerate(sections):
+        parts, cues, summaries, offset = [], [], [], 0.0
+        _, paragraphs = common.section_plan(title, body)
+        for j, (summary, prose) in enumerate(paragraphs):
+            paragraph_start = offset
+            for k, chunk in enumerate(common.chunks(prose)):
+                base = root / f"part-{i}-{j}-{k}.mp3"
+                for spoken, mp3, boundaries in await speech_parts(chunk, base, rate):
+                    wav = mp3.with_suffix(".wav")
+                    common.ffmpeg("-i", mp3, "-ac", "1", "-ar", common.SAMPLE_RATE,
+                                  "-c:a", "pcm_s16le", wav)
+                    with wave.open(str(wav), "rb") as wf:
+                        seconds = wf.getnframes() / wf.getframerate()
+                    cues.extend((a + offset, b + offset, lines)
+                                for a, b, lines in layout.caption_rows(spoken, boundaries, seconds))
+                    offset += seconds + .35
+                    mp3.unlink()
+                    parts.append(wav)
+            summaries.append((paragraph_start, offset, summary))
+        path = root / f"chapter-{i}.wav"
+        duration = common.merge_pcm(parts, path, .35)
+        for part in parts:
+            part.unlink()
+        chapter_wavs.append(path)
+        durations.append(duration)
+        chapter_cues.append(cues)
+        chapter_summaries.append(summaries)
+        print(f"Narrated chapter {i+1}/{len(sections)}, {duration:.1f}s", flush=True)
+    return durations, chapter_wavs, chapter_cues, chapter_summaries
 
 async def make_narration(root, sections, language):
     voice, minimum, maximum, _=LANGS[language]
@@ -91,12 +168,11 @@ async def make_narration(root, sections, language):
     if language == "hi":
         from longform_hindi_offline import narrate
         return narrate(root, sections)
-    if language in {"zh_TW","id","pt","de","bn","vi","fr","ta"}:
-        common.speak = speak_with_diagnostics
+    narrate = localized_narration if language in {"zh_TW","id","pt","de","bn","vi","fr","ta"} else common.narration
     short=maximum <= 900
     rate=-5 if short else -12
     for attempt in range(3):
-        durations,wavs,cues,summaries=await common.narration(root,sections,rate_string(rate))
+        durations,wavs,cues,summaries=await narrate(root,sections,rate_string(rate))
         total=sum(durations)+.7*(len(sections)-1)
         lower,upper=(700,875) if short else (1800,3600)
         if lower<=total<=upper or (attempt==2 and minimum<=total<=maximum-(2 if short else 0)):
