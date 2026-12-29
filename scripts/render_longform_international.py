@@ -1,5 +1,7 @@
 """Render private localized MP4s. This runner never uploads to YouTube."""
 import asyncio
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
 import math
@@ -40,17 +42,50 @@ def token():
     return common.request(Request(url,headers={"Authorization":"Bearer "+os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}),20)["value"]
 
 
-def pending(language):
-    for attempt in range(3):
+def retry_delay(error, attempt, now=None):
+    """Respect Retry-After; defer rather than retry sooner than the server permits."""
+    status = error.code if isinstance(error, HTTPError) else None
+    delay = (45, 90, 180)[attempt] if status == 429 else (15, 30, 60)[attempt]
+    header = error.headers.get("Retry-After") if isinstance(error, HTTPError) and error.headers else None
+    if header:
         try:
+            requested = float(header)
+        except (ValueError, TypeError):
+            try:
+                timestamp = parsedate_to_datetime(header)
+                if timestamp.tzinfo is None:
+                    timestamp = timestamp.replace(tzinfo=timezone.utc)
+                requested = (timestamp - (now or datetime.now(timezone.utc))).total_seconds()
+            except (ValueError, TypeError, OverflowError):
+                requested = 0
+        if math.isfinite(requested):
+            delay = max(delay, math.ceil(requested))
+        elif requested > 0:
+            return None
+    return delay if delay <= 300 else None
+
+
+def pending(language):
+    for attempt in range(4):
+        stage = "OIDC token"
+        try:
+            bearer = token()
+            stage = "pending render"
             return common.request(Request(common.BASE+"/internal/longform-international/pending?"+urlencode({"language":language}),
-                                  headers={"Authorization":"Bearer "+token()}),120)
+                                  headers={"Authorization":"Bearer "+bearer}),120)
         except (HTTPError,URLError,TimeoutError) as ex:
+            status = ex.code if isinstance(ex, HTTPError) else type(ex).__name__
+            print(f"Private {stage} request attempt {attempt+1}/4: {status}", flush=True)
             if isinstance(ex,HTTPError) and ex.code not in (429,502,503,504):
                 raise
-            if attempt==2:
+            if attempt == 3:
                 raise
-            time.sleep(7*(attempt+1))
+            delay = retry_delay(ex, attempt)
+            if delay is None:
+                print("Server retry window exceeds five minutes; defer to a later scheduled run", flush=True)
+                raise
+            print(f"Waiting {delay}s before next private GET request", flush=True)
+            time.sleep(delay)
 
 
 def rate_string(rate):
