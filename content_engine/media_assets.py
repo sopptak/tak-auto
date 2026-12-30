@@ -76,8 +76,6 @@ class MediaAsset:
     path: Path
     sha256: str | None = None
     sha256_source: str = "upload"
-    source_sha256: str = ""
-    opening_title: str = ""
 
     def to_public_dict(self) -> dict[str, object]:
         return {
@@ -156,8 +154,6 @@ class MediaAssetStore:
                 path=path,
                 sha256=row.get("sha256"),
                 sha256_source=row.get("sha256_source", "upload"),
-                source_sha256=row.get("source_sha256", ""),
-                opening_title=row.get("opening_title", ""),
             ))
         return sorted(assets, key=lambda asset: asset.created_at, reverse=True)
 
@@ -170,15 +166,14 @@ class MediaAssetStore:
         raise MediaAssetError("미디어 자산을 찾을 수 없습니다.")
 
     def save_stream(self, stream: BinaryIO, content_length: int, filename: str,
-                    *, max_bytes: int = DEFAULT_MAX_BYTES, source_sha256: str = "",
-                    opening_title: str = "") -> MediaAsset:
+                    *, max_bytes: int = DEFAULT_MAX_BYTES) -> MediaAsset:
         if content_length <= 0 or content_length > max_bytes:
             raise MediaAssetError(f"MP4 파일 크기는 1~{max_bytes // (1024 * 1024)}MB 범위여야 합니다.")
         safe_name = Path(str(filename or "video.mp4").replace("\\", "/")).name
         safe_name = "".join(char for char in safe_name if char.isprintable())[:160]
         asset = MediaAsset(
             os.urandom(16).hex(), safe_name, content_length, datetime.now(timezone.utc).isoformat(),
-            self.asset_dir, source_sha256=source_sha256, opening_title=opening_title,
+            self.asset_dir,
         )
         with _UPLOAD_LOCK:
             return self._store_stream(stream, asset, max_bytes=max_bytes)[0]
@@ -246,11 +241,8 @@ class MediaAssetStore:
             sha256 = digest.hexdigest()
             if asset.sha256 is not None and asset.sha256 != sha256:
                 raise MediaAssetError("백업 MP4의 SHA-256이 검증 정보와 일치하지 않습니다.")
-            saved = MediaAsset(asset.asset_id, asset.filename, written, asset.created_at, final_path,
-                               sha256, asset.sha256_source, asset.source_sha256, asset.opening_title)
+            saved = MediaAsset(asset.asset_id, asset.filename, written, asset.created_at, final_path, sha256, asset.sha256_source)
             row = saved.to_public_dict()
-            if saved.source_sha256:
-                row.update(source_sha256=saved.source_sha256, opening_title=saved.opening_title)
             if asset.sha256_source == "current-file":
                 row["sha256_source"] = asset.sha256_source
             with _INDEX_LOCK:

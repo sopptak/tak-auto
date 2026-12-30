@@ -41,17 +41,6 @@ async function registerVideo(file, csrf) {{
   if (!response.ok) throw new Error(await responseError(response, "영상 등록에 실패했습니다."));
   return response.json();
 }}
-document.addEventListener("input", (event) => {{
-  const input = event.target;
-  const opening = input.form?.elements.namedItem("opening_title");
-  if (!opening) return;
-  if (input === opening) opening.dataset.edited = "yes";
-  if (input.name !== "title" || opening.dataset.edited) return;
-  const title = input.value.trim();
-  const lead = title.split(/[?|｜!]/)[0].trim();
-  opening.value = title.length <= 22 ? title : lead && lead.length <= 22 ? lead
-    : title.slice(0, 21).replace(/\\s+\\S*$/, "") + "…";
-}});
 document.addEventListener("submit", async (event) => {{
   const form = event.target;
   if (!["/shorts-distribution/review", "/shorts-distribution/approve"].includes(form.getAttribute("action"))) return;
@@ -101,8 +90,6 @@ document.addEventListener("submit", async (event) => {{
       const result = await uploaded.json();
       payload.cover_id = [result.cover_id];
     }}
-    if (data.get("mode") === "public_selected" && data.get("opening_title"))
-      uploadStatus.textContent = "첫 화면에 제목을 넣고 있습니다. 잠시만 기다려 주세요.";
     const response = await fetch(form.getAttribute("action"), {{
       method: "POST", credentials: "same-origin",
       headers: {{"Content-Type": "application/json", "X-TAK-CSRF": data.get("_tak_csrf")}},
@@ -118,7 +105,7 @@ document.addEventListener("submit", async (event) => {{
     form.closest("[data-shorts-workspace]").replaceWith(next);
     next.querySelector("h2")?.focus();
   }} catch (error) {{
-    if (uploadStatus) uploadStatus.textContent = "";
+    if (uploadStatus && uploadStatus.textContent === "영상 등록 중…") uploadStatus.textContent = "";
     let errorNotice = notice;
     if (!errorNotice) {{
       errorNotice = document.createElement("p");
@@ -215,8 +202,6 @@ def selection(assets, configs, csrf, message="", *, daily_news=None):
 <details><summary>이미 등록한 영상 선택</summary>
 <label>등록된 영상 <select name="asset">{"".join(items)}</select></label></details>
 <label>제목 <input name="title" required maxlength="100"></label>
-<label>첫 화면 제목 <input name="opening_title" maxlength="22" placeholder="제목을 입력하면 자동으로 채워집니다"></label>
-<small>처음 1.8초에 크게 표시합니다. 영상에 제목이 있으면 비워 두세요.</small>
 <label>소개글과 해시태그 <textarea name="caption" maxlength="{MAX_COMMON_CAPTION}" rows="4" aria-describedby="shorts-caption-help"></textarea></label>
 <small id="shorts-caption-help">Threads는 {MAX_THREADS_CAPTION}자까지입니다. 더 긴 글은 검토 화면에서 Threads용으로 줄인 내용을 보여드립니다.
 TikTok은 2,200자와 해시태그 5개까지 적용하며, 줄인 문구는 게시 전 검토할 수 있습니다.</small>
@@ -280,8 +265,7 @@ def confirmation(draft, ticket, csrf):
         controls = f'<p>기존 영상 <a href="{escape(draft["manual_url"])}" target="_blank" rel="noopener">TikTok에서 확인</a></p>'
     cover = ""
     if draft.get("cover_id"):
-        cover_asset = draft.get("cover_asset_id", draft["asset_id"])
-        cover_url = f'/shorts-distribution/cover/{quote(cover_asset, safe="")}/{quote(draft["cover_id"], safe="")}.jpg'
+        cover_url = f'/shorts-distribution/cover/{quote(draft["asset_id"], safe="")}/{quote(draft["cover_id"], safe="")}.jpg'
         cover = (f'<figure><img src="{cover_url}" alt="게시용 썸네일" width="180" '
                  'style="max-width:100%;max-height:320px;object-fit:contain"><figcaption>게시용 썸네일</figcaption></figure>'
                  '<p>선택한 YouTube·Instagram에 적용합니다. Threads는 영상 프레임을 사용하고 '
@@ -301,9 +285,8 @@ def confirmation(draft, ticket, csrf):
         tiktok_text = escape(draft["tiktok_caption"]).replace(chr(10), "<br>")
         caption += (f'<h3>TikTok 소개글</h3><p>2,200자 이내로 줄이고 해시태그는 앞에서 5개까지 사용합니다.</p>'
                     f'<p>{tiktok_text}</p>')
-    opening = f'<p>첫 화면 제목 · {escape(draft["opening_title"])}</p>' if draft.get("opening_title") else ""
     return f'''<section><h2 tabindex="-1">{escape(draft["title"])}</h2>
-<p>{escape(draft["filename"])}</p>{opening}<video controls preload="auto" src="{url}"></video>
+<p>{escape(draft["filename"])}</p><video controls preload="metadata" src="{url}"></video>
 {cover}{caption}<ul>{items}</ul></section>
 <form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">

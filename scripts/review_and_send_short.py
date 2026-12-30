@@ -121,8 +121,7 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             os.getenv("TAK_AUTO_MEDIA_SIGNING_KEY", ""), os.getenv("TAK_AUTO_PUBLIC_URL", ""),
             allow_private_without_key=True,
         )
-        cover_asset_id = manifest.get("cover_asset_id", manifest["asset_id"])
-        cover_bytes = cover_store.cover_bytes(cover_asset_id, cover_id)
+        cover_bytes = cover_store.cover_bytes(manifest["asset_id"], cover_id)
     if META_TARGETS & targets.keys():
         if not approved_web_review and os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").lower() != "true":
             raise ValueError("Threads·Instagram 게시 스위치가 꺼져 있습니다.")
@@ -143,7 +142,7 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
             linked("instagram_reels", "instagram_business_content_publish", targets["instagram"], data_dir=data_dir)
             payload = {"video_url": url, "caption": caption}
             if cover_store:
-                payload["cover_url"] = cover_store.signed_url(cover_asset_id, cover_id=cover_id, ttl_seconds=1800)
+                payload["cover_url"] = cover_store.signed_url(asset.asset_id, cover_id=cover_id, ttl_seconds=1800)
 
             def send_instagram(*, container_id="", on_container=None):
                 remote_id = _publish_instagram_reel(payload, data_dir=data_dir, container_id=container_id,
@@ -189,8 +188,7 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
         account = youtube.get_channel_profile()
         if account.channel_id != targets["youtube"]:
             raise ValueError("YouTube 연결 채널이 검토한 채널과 다릅니다.")
-        source = manifest.get("source_sha256", manifest["sha256"])
-        key = f"fanout-youtube:{account.channel_id}:{source}"
+        key = f"fanout-youtube:{account.channel_id}:{manifest['sha256']}"
         if manifest.get("mode") != "daily_public":
             key = daily_news_upload_key(account.channel_id, manifest["title"]) or key
         def send_youtube(existing_video_id=None):
