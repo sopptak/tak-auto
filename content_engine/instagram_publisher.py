@@ -123,16 +123,16 @@ class InstagramClient:
         encryption_key = str(values.get("TAK_AUTO_OAUTH_ENCRYPTION_KEY", "")).strip()
         if not encryption_key:
             raise InstagramConfigurationError("TAK_AUTO_OAUTH_ENCRYPTION_KEY 환경변수가 필요합니다.")
-        from .social_oauth import SocialOAuthError, TOKEN_FILE_NAME
+        from .social_oauth import OAuthTokenVault, SocialOAuthError, TOKEN_FILE_NAME
         from .social_oauth_storage import open_social_token_vault
 
         data_dir = Path(
             values.get("TAK_AUTO_DATA_DIR", str(Path(__file__).resolve().parents[1] / "data"))
         )
         try:
-            connection = open_social_token_vault(data_dir / TOKEN_FILE_NAME, encryption_key, environ=values).get(
-                "instagram_reels"
-            )
+            vault = open_social_token_vault(data_dir / TOKEN_FILE_NAME, encryption_key,
+                                            environ=values, disk_vault=OAuthTokenVault)
+            connection = vault.get("instagram_reels")
         except SocialOAuthError as error:
             raise InstagramConfigurationError(str(error)) from None
         if not connection:
