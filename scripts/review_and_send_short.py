@@ -146,7 +146,10 @@ def destinations(manifest, clip, db, *, approved_web_review=False, data_dir=None
 
             def send_instagram(*, container_id="", on_container=None):
                 remote_id = _publish_instagram_reel(payload, data_dir=data_dir, container_id=container_id,
-                                                  on_container=on_container)
+                                                  on_container=on_container, defer=approved_web_review,
+                                                  expected_account=targets["instagram"])
+                if remote_id is None:
+                    return None
                 return (remote_id, "applied") if cover_id else remote_id
 
             calls["instagram"] = send_instagram

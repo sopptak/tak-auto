@@ -84,6 +84,38 @@ class DistributionWebTests(TestCase):
         self.assertEqual(row["cover"], "needs_check")
         store.complete_upload.assert_called_once_with(_upload_key(draft, "youtube"), "video123")
 
+    def test_instagram_handoff_and_channel_only_status_and_retry(self):
+        from content_engine.shorts_distribution_page import receipt
+        draft, ticket = prepare_review(self.asset, ["youtube", "instagram"], self.targets, "제목", "",
+                                       web._LOCAL_CSRF_TOKEN.encode(), mode="public_selected")
+        store = Mock()
+        store.claim_upload.return_value = None
+        key = _upload_key(draft, "instagram")
+
+        def submit(*, container_id, on_container):
+            on_container(container_id or "123")
+
+        calls = {"instagram": submit, "youtube": Mock(return_value="yt-id")}
+        with patch("content_engine.shorts_distribution.destinations", return_value=calls):
+            rows = dispatch_review(draft, self.asset.path, store, data_dir=self.asset.path.parent)
+        store.record_instagram_container.assert_called_once_with(key, "123", "ig")
+        store.complete_upload.assert_called_once_with(_upload_key(draft, "youtube"), "yt-id")
+        self.assertIn("check_instagram", receipt(rows, ticket=ticket))
+        status = self.handler(ticket=ticket, mode="check_instagram")
+        retry = self.handler(ticket=ticket, mode="retry_instagram", confirm="yes")
+        store.read_upload.return_value = {"instagram_account": "ig", "instagram_container": "123",
+                                          "instagram_code": "timeout", "instagram_retryable": True}
+        with patch.object(web, "_youtube_channel_vault", return_value=Mock(store=store)), \
+                patch("content_engine.shorts_distribution.dispatch_review") as send:
+            status._handle_shorts_distribution(approve=True)
+            send.assert_not_called()
+            store.read_upload.assert_called_once_with(key)
+            self.assertIn("retry_instagram", status._shorts_distribution_response.call_args.args[0])
+            send.return_value = {"instagram": rows["instagram"]}
+            retry._handle_shorts_distribution(approve=True)
+            self.assertEqual(send.call_args.args[0]["targets"], {"instagram": "ig"})
+            self.assertTrue(send.call_args.kwargs["instagram_retry"])
+
     def test_instagram_retry_is_single_account_and_cannot_repeat(self):
         from content_engine.shorts_distribution_page import receipt
         draft, ticket = prepare_review(self.asset, ["instagram"], self.targets, "제목", "설명", b"x" * 32,

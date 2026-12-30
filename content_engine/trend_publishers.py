@@ -137,7 +137,8 @@ class InstagramPublishUncertainError(PublishUncertainError):
 
 
 def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | None = None,
-                            container_id: str = "", on_container=None) -> str:
+                            container_id: str = "", on_container=None, defer=False,
+                            expected_account="") -> str | None:
     """Publish a reviewed Reel from a publicly reachable HTTPS media URL."""
     video_url = str(payload.get("video_url") or payload.get("media_url") or "").strip()
     if not video_url and payload.get("media_asset_id"):
@@ -182,6 +183,8 @@ def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | N
         )
     token = str(connection.get("access_token", "")).strip()
     account_id = str(connection.get("account_id", "")).strip()
+    if expected_account and account_id != expected_account:
+        raise PermanentPublishError("Instagram 연결 계정이 검토한 계정과 다릅니다.")
     if not token or not account_id:
         raise PermanentPublishError("Instagram 인증 정보에 액세스 토큰 또는 계정 ID가 없습니다.")
     expiry = str(connection.get("expires_at", "")).strip()
@@ -212,6 +215,7 @@ def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | N
             share_to_feed=share_to_feed,
             **({"container_id": container_id} if container_id else {}),
             **({"on_container": on_container} if on_container else {}),
+            **({"defer": True} if defer else {}),
             **({"cover_url": str(payload["cover_url"])} if payload.get("cover_url") else {}),
         )
     except ValueError as error:
@@ -220,7 +224,7 @@ def _publish_instagram_reel(payload: Mapping[str, object], *, data_dir: Path | N
         # Container creation, processing, or final publish may have reached Meta.
         # Require manual reconciliation instead of an automatic duplicate attempt.
         raise InstagramPublishUncertainError(error) from None
-    return result.media_id
+    return result.media_id if result else None
 
 
 

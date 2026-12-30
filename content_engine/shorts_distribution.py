@@ -277,6 +277,15 @@ def _youtube_receipt(identity, store, previous):
 
 
 def _instagram_receipt(previous, account_id):
+    if previous.get("instagram_code") == "PUBLISHED":
+        return {"state": "posted", "id": previous["instagram_container"]}
+    if previous.get("instagram_next_check"):
+        return {"state": "processing", "id": previous["instagram_container"],
+                "message": "Instagram 게시 결과 확인 중" if previous["instagram_stage"] == "최종 게시"
+                else "기존 접수로 자동 확인 후 게시합니다."}
+    if previous.get("instagram_retryable") and previous.get("instagram_account"):
+        return {"state": "failed", "reason": previous["instagram_code"], "retryable": True,
+                "resume": bool(previous.get("instagram_container")), "id": previous.get("instagram_container")}
     row = {"state": "check_provider", "stage": previous.get("instagram_stage", ""),
            "reason": previous.get("instagram_code", "")}
     if previous.get("instagram_retryable"):
@@ -560,6 +569,8 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                     and bool(previous.get("buffer_post")) == bool(direct.get("buffer"))):
                 existing["direct"] = True
             if platform == "instagram" and not saved_id:
+                if previous.get("instagram_next_check") or previous.get("instagram_code") == "PUBLISHED":
+                    return _instagram_receipt(previous, draft["targets"]["instagram"])
                 existing["resume"] = bool(previous.get("instagram_container"))
                 if existing["resume"]:
                     existing["id"] = previous["instagram_container"]
@@ -590,8 +601,15 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
                 store.complete_upload(key, result.post_id or result.publish_id)
                 return {"state": "posted", "id": result.post_id or result.publish_id}
             if platform == "instagram":
-                remote_id = call(container_id=container_id,
-                                 on_container=lambda value: store.record_instagram_container(key, value))
+                def save_container(value):
+                    nonlocal container_id
+                    store.record_instagram_container(key, value, draft["targets"]["instagram"])
+                    container_id = value
+
+                remote_id = call(container_id=container_id, on_container=save_container)
+                if remote_id is None and container_id:
+                    return {"state": "processing", "id": container_id,
+                            "message": "화면을 닫아도 처리 완료 후 자동 게시합니다."}
             else:
                 remote_id = call()
         except ThreadsAPIError as error:

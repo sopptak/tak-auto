@@ -123,13 +123,14 @@ class InstagramClient:
         encryption_key = str(values.get("TAK_AUTO_OAUTH_ENCRYPTION_KEY", "")).strip()
         if not encryption_key:
             raise InstagramConfigurationError("TAK_AUTO_OAUTH_ENCRYPTION_KEY 환경변수가 필요합니다.")
-        from .social_oauth import OAuthTokenVault, SocialOAuthError, TOKEN_FILE_NAME
+        from .social_oauth import SocialOAuthError, TOKEN_FILE_NAME
+        from .social_oauth_storage import open_social_token_vault
 
         data_dir = Path(
             values.get("TAK_AUTO_DATA_DIR", str(Path(__file__).resolve().parents[1] / "data"))
         )
         try:
-            connection = OAuthTokenVault(data_dir / TOKEN_FILE_NAME, encryption_key).get(
+            connection = open_social_token_vault(data_dir / TOKEN_FILE_NAME, encryption_key, environ=values).get(
                 "instagram_reels"
             )
         except SocialOAuthError as error:
@@ -193,8 +194,9 @@ class InstagramClient:
         return str(self._reel_status_response(container_id).get("status_code") or "").upper()
 
     def publish_reel(self, *, video_url: str, caption: str, share_to_feed: bool = True, cover_url: str = "",
-                     poll_attempts: int = 12, poll_interval_seconds: float = 10.0,
-                     container_id: str = "", on_container: Callable[[str], None] | None = None) -> InstagramPublishResult:
+                     poll_attempts: int = 6, poll_interval_seconds: float = 60.0,
+                     container_id: str = "", on_container: Callable[[str], None] | None = None,
+                     defer: bool = False) -> InstagramPublishResult | None:
         parsed = urlsplit(video_url.strip())
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError("Instagram 릴스 영상은 공개 HTTPS URL이어야 합니다.")
@@ -202,6 +204,8 @@ class InstagramClient:
             raise ValueError("Instagram 릴스 캡션은 2,200자 이하여야 합니다.")
         if poll_attempts < 1 or poll_attempts > 12:
             raise ValueError("영상 처리 확인 횟수는 1~12회여야 합니다.")
+        if defer and not on_container:
+            raise ValueError("Instagram 접수 기록을 저장할 수 없습니다.")
 
         # Step 1: ask Meta to fetch the publicly hosted video into a media container.
         fields = {"media_type": "REELS", "video_url": video_url.strip(),
@@ -221,8 +225,10 @@ class InstagramClient:
             container_id = str(container.get("id") or "").strip()
             if not container_id:
                 raise InstagramAPIError("Instagram 릴스 컨테이너 ID가 응답에 없습니다.", stage="릴스 접수", code="missing_id")
-            if on_container:
-                on_container(container_id)
+        if on_container:
+            on_container(container_id)
+        if defer:
+            return None
 
         # Step 2: wait for Meta to finish fetching/transcoding the video.
         status: Mapping[str, object] = {}
@@ -244,7 +250,10 @@ class InstagramClient:
             raise InstagramAPIError("Instagram 영상 처리가 아직 끝나지 않았습니다. 게시하지 않았습니다.",
                                     stage="영상 처리", code="timeout")
 
-        # Step 3: publish only after the container is FINISHED.
+        return self.publish_finished_reel(container_id)
+
+    def publish_finished_reel(self, container_id: str) -> InstagramPublishResult:
+        """Only call after FINISHED and, for web reviews, a durable final-publish claim."""
         published = self._reel_request(
             "최종 게시", "POST", f"{self._base}/{self.instagram_user_id}/media_publish",
             fields={"creation_id": container_id},

@@ -329,7 +329,7 @@ def receipt(results, *, ticket="", csrf="", filename=""):
               'target="_blank" rel="noopener noreferrer">YouTube Studio에서 확인</a></p>' if video_id else "")
     retry = ""
     instagram = results.get("instagram") or {}
-    if ticket and set(results) == {"instagram"} and instagram.get("retryable"):
+    if ticket and instagram.get("retryable"):
         action = "Instagram 기존 접수 이어서 게시" if instagram.get("resume") else "Instagram만 다시 게시"
         retry = f'''<form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
@@ -339,15 +339,20 @@ Instagram 릴스 목록에 이 영상이 없는 것을 확인했고, Instagram�
 <button type="submit" name="mode" value="retry_instagram">{action}</button>
 <p data-approval-status role="status"></p></form>'''
     if ticket and video_id and youtube.get("cover") in {"processing", "needs_check"}:
-        retry = f'''<form action="/shorts-distribution/approve" method="post">
+        retry += f'''<form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
 <button type="submit" name="mode" value="retry_youtube_cover">YouTube 썸네일만 다시 적용</button>
 <p data-approval-status role="status"></p></form>'''
     tiktok = results.get("tiktok") or {}
     status = ""
-    if ticket and tiktok.get("direct") and tiktok.get("id") and tiktok["state"] in {"processing", "check_provider", "scheduled"}:
+    if ticket and instagram.get("state") == "processing":
         status = f'''<form action="/shorts-distribution/approve" method="post">
+<input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
+<input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
+<button type="submit" name="mode" value="check_instagram">Instagram 게시 상태 확인</button></form>'''
+    if ticket and tiktok.get("direct") and tiktok.get("id") and tiktok["state"] in {"processing", "check_provider", "scheduled"}:
+        status += f'''<form action="/shorts-distribution/approve" method="post">
 <input type="hidden" name="_tak_csrf" value="{escape(csrf, quote=True)}">
 <input type="hidden" name="ticket" value="{escape(ticket, quote=True)}">
 <button type="submit" name="mode" value="check_tiktok_direct">TikTok 게시 상태 확인</button></form>'''

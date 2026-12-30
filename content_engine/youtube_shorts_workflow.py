@@ -89,26 +89,73 @@ class YouTubeWorkflowStore(PostgresDocumentStore):
             ).fetchone()
         return row[0] if row else None
 
-    def record_instagram_container(self, key: str, container_id: str):
+    def record_instagram_container(self, key: str, container_id: str, account_id: str):
+        """Persist the approved account and container before handing off to the worker."""
+        if not re.fullmatch(r"[0-9]+", container_id):
+            raise ValueError("Instagram 릴스 접수 ID가 올바르지 않습니다.")
         with self._connection() as connection:
             row = connection.execute(
                 """update tak_auto_private.youtube_shorts_state
-                   set payload = payload || jsonb_build_object('instagram_container', %s::text), updated_at = now()
-                   where key = %s and payload->>'status' = 'uploading' and not (payload ? 'instagram_container')
-                   returning key""", (container_id, self._upload_db_key(key)),
+                   set payload = payload || jsonb_build_object(
+                       'instagram_container', %s::text, 'instagram_account', %s::text,
+                       'instagram_next_check', now(), 'instagram_checks', 0,
+                       'instagram_stage', '영상 처리', 'instagram_retryable', false), updated_at = now()
+                   where key = %s and payload->>'status' = 'uploading'
+                     and not (payload ? 'instagram_next_check' or payload ? 'video_id')
+                     and (not (payload ? 'instagram_container') or
+                          (payload->>'instagram_container' = %s and payload->>'instagram_retry' = 'true'))
+                   returning key""", (container_id, account_id, self._upload_db_key(key), container_id),
             ).fetchone()
             if not row:
                 raise ValueError("Instagram 접수 기록을 저장할 수 없습니다.")
 
-    def record_instagram_error(self, key: str, stage: str, code: str, retryable: bool):
+    def claim_due_instagram(self):
+        """Reserve one status check for a minute, including across overlapping deployments."""
+        with self._connection() as connection:
+            return connection.execute(
+                """with due as (
+                       select key from tak_auto_private.youtube_shorts_state
+                       where payload->>'status' = 'uploading' and payload ? 'instagram_account'
+                         and payload ? 'instagram_container' and payload ? 'instagram_next_check'
+                         and (payload->>'instagram_next_check')::timestamptz <= now()
+                       order by payload->>'instagram_next_check'
+                       limit 1 for update skip locked
+                   )
+                   update tak_auto_private.youtube_shorts_state as state
+                   set payload = state.payload || jsonb_build_object(
+                       'instagram_next_check', now() + interval '1 minute',
+                       'instagram_checks', (state.payload->>'instagram_checks')::int + 1),
+                       updated_at = now()
+                   from due where state.key = due.key
+                   returning state.key, state.payload""",
+            ).fetchone()
+
+    def claim_instagram_publish(self, key, container_id, check):
+        """Commit the final POST intent first. After a crash only read-only checks are safe."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """update tak_auto_private.youtube_shorts_state
+                   set payload = payload || jsonb_build_object('instagram_stage', '최종 게시',
+                       'instagram_next_check', now() + interval '1 minute'), updated_at = now()
+                   where key = %s and payload->>'status' = 'uploading'
+                     and payload->>'instagram_container' = %s and payload->>'instagram_stage' = '영상 처리'
+                     and payload->>'instagram_checks' = %s and payload ? 'instagram_next_check'
+                   returning key""", (key, container_id, str(check)),
+            ).fetchone()
+        return bool(row)
+
+    def record_instagram_error(self, key: str, stage: str, code: str, retryable: bool, *, check=None):
         with self._connection() as connection:
             connection.execute(
                 """update tak_auto_private.youtube_shorts_state
                    set payload = (case when %s then payload - 'instagram_container' else payload end)
+                       - 'instagram_next_check'
                        || jsonb_build_object('instagram_stage', %s::text,
                        'instagram_code', %s::text, 'instagram_retryable', %s::boolean), updated_at = now()
-                   where key = %s and payload->>'status' = 'uploading' and not (payload ? 'video_id')""",
-                (code.split("/")[0] in {"ERROR", "EXPIRED"}, stage, code, retryable, self._upload_db_key(key)),
+                   where key = %s and payload->>'status' = 'uploading' and not (payload ? 'video_id')
+                     and (%s::text is null or (payload->>'instagram_checks' = %s and payload ? 'instagram_next_check'))""",
+                (code.split("/")[0] in {"ERROR", "EXPIRED"}, stage, code, retryable, self._upload_db_key(key),
+                 str(check) if check is not None else None, str(check)),
             )
 
     def record_threads_error(self, key, stage, code):

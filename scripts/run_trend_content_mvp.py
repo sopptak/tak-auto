@@ -4172,10 +4172,24 @@ def create_handler():
                     self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                     return
                 cover_retry = field("mode") == "retry_youtube_cover"
-                status_only = field("mode") == "check_tiktok_direct"
+                status_only = field("mode") in {"check_tiktok_direct", "check_instagram"}
                 if not cover_retry and not status_only and form.get("confirm") != ["yes"]:
                     raise ValueError("계정과 공개 범위를 확인하고 승인 체크박스를 선택하세요.")
                 draft = open_review(field("ticket"), _LOCAL_CSRF_TOKEN.encode(), configs)
+                if field("mode") in {"retry_instagram", "check_instagram"}:
+                    if "instagram" not in draft["targets"]:
+                        raise ValueError("Instagram 게시를 승인한 영상만 다시 시도할 수 있습니다.")
+                    if status_only:
+                        asset = _media_asset_store().get_asset(draft["asset_id"])
+                        if digest(asset.path) != draft["sha256"]:
+                            raise ValueError("검토 이후 영상이 변경됐습니다. 다시 검토하세요.")
+                        results = read_receipts(asset, {"instagram": configs["instagram"]},
+                                                _youtube_channel_vault().store, data_dir=DATA_DIR)
+                        self._shorts_distribution_response(receipt(results, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
+                        return
+                    draft = {**draft, "mode": "public_selected",
+                             "targets": {"instagram": draft["targets"]["instagram"]},
+                             "accounts": {"instagram": draft["accounts"]["instagram"]}}
                 if status_only:
                     result = check_tiktok_direct(draft, _youtube_channel_vault().store, data_dir=DATA_DIR)
                     self._shorts_distribution_response(receipt({"tiktok": result}, ticket=field("ticket"), csrf=_LOCAL_CSRF_TOKEN))
@@ -4903,6 +4917,8 @@ def main(argv: list[str] | None = None) -> int:
     server = ThreadingHTTPServer((args.host, args.port), create_handler())
     scheduler_thread, scheduler_stop = start_scheduler(QUEUE_PATH)
     if os.getenv("TAK_AUTO_DATA_BACKEND", "").lower() == "postgres":
+        from content_engine import instagram_reels_worker
+        instagram_reels_worker.start_worker(scheduler_stop, lambda: _youtube_channel_vault().store)
         longform_publish.start_worker(scheduler_stop)
         longform_international_publish.start_worker(scheduler_stop)
     try:
