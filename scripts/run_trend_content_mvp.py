@@ -29,6 +29,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from blog_importer.models import utc_now
+from content_engine import web_login
 from content_engine.generator import generate_content_bundle
 from tak_scout.collector import collect_all, dedupe_candidates, load_sources
 from tak_scout.trend_scoring import rank_trend_candidates
@@ -152,11 +153,15 @@ def _basic_auth_valid(header: str, username: str, password: str) -> bool:
     except (ValueError, UnicodeDecodeError):
         return False
     supplied_user, separator, supplied_password = decoded.partition(":")
+    return bool(separator) and _credentials_match(supplied_user, supplied_password, username, password)
+
+
+def _credentials_match(supplied_user, supplied_password, username, password):
     # compare_digest requires bytes for non-ASCII values. Compare both fields
     # without ever placing credentials in errors or logs.
     user_matches = hmac.compare_digest(supplied_user.encode("utf-8"), username.encode("utf-8"))
     password_matches = hmac.compare_digest(supplied_password.encode("utf-8"), password.encode("utf-8"))
-    return bool(separator) and user_matches and password_matches
+    return bool(username.strip() and password.strip()) and user_matches and password_matches
 
 
 def _origin_key(value: str, *, allow_root_path: bool = False) -> tuple[str, str, int] | None:
@@ -2867,6 +2872,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 @media(max-width:560px){{h1{{font-size:22px}}.grid{{display:block}}}}
 </style></head><body class="{'free-mode' if free_mode else ''} {'has-dashboard' if dashboard_panel else ''}"><main>
 <header><h1>{'탁자동 대시보드' if dashboard_panel else ('탁자동 · 블로그 원고' if free_mode else 'TAK AUTO · TREND CONTENT FACTORY')}</h1>
+{('<form method="post" action="/logout"><button type="submit">로그아웃</button></form>') if os.getenv("TAK_WEB_USERNAME") else ""}
 <p class="stage-two"><a href="/performance" style="color:#d4def0">📈 전체 콘텐츠 성과 대시보드</a> · <a href="/performance/insights" style="color:#d4def0">성과 인사이트</a></p>
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
@@ -3196,6 +3202,8 @@ if (uploadButton) uploadButton.addEventListener("click", async () => {{
 
 
 def create_handler():
+    sessions = web_login.BrowserSessions()
+
     class Handler(BaseHTTPRequestHandler):
         def _respond(
             self, body: str, status: int = 200, content_type: str = "text/html; charset=utf-8",
@@ -3234,13 +3242,80 @@ def create_handler():
             if getattr(self, "command", "") != "HEAD":
                 self.wfile.write(encoded)
 
+        def _secure_login(self):
+            return self.server.server_address[0] not in {"127.0.0.1", "localhost"} or bool(
+                os.getenv("TAK_AUTO_PUBLIC_URL", "").startswith("https://"))
+
+        def _login_cookie(self, name):
+            prefix = "__Host-" if self._secure_login() else ""
+            return _cookie_value(self.headers.get("Cookie", ""), f"{prefix}tak_{name}")
+
+        def _login_page(self, destination="/", message="", status=200):
+            nonce = secrets.token_urlsafe(32)
+            if destination not in web_login.DESTINATIONS:
+                destination = "/"
+            self._respond(web_login.login_page(nonce, destination, message), status,
+                          cookie=web_login.cookie("form", nonce, web_login.FORM_SECONDS, self._secure_login()))
+
+        def _login(self):
+            self.close_connection = True
+            secure = self._secure_login()
+            origin = self.headers.get("Origin", "")
+            proto = self.headers.get("X-Forwarded-Proto", "http").split(",")[0].strip()
+            if (secure and proto != "https") or self.headers.get("Sec-Fetch-Site") == "cross-site" or (
+                origin not in {"", "null"} and not _same_origin(
+                    origin, self.headers.get("Host", ""), proto, os.getenv("TAK_AUTO_PUBLIC_URL", ""))
+            ):
+                self._respond("탁자동 로그인 화면에서 다시 시도해 주세요.", 403)
+                return
+            try:
+                length = _request_body_content_length(self.headers)
+                content_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                if not 0 < length <= 8192 or content_type != "application/x-www-form-urlencoded":
+                    raise ValueError
+                form = parse_qs(_read_utf8_request_body(self.rfile, length), max_num_fields=4,
+                                keep_blank_values=True, errors="strict")
+                if any(len(form.get(name, [])) != 1 for name in ("username", "password", "nonce", "next")):
+                    raise ValueError
+            except (ValueError, OverflowError):
+                self._login_page(message="로그인 화면을 다시 열어 주세요.", status=400)
+                return
+            destination = form["next"][0]
+            nonce = self._login_cookie("form")
+            if not nonce or not hmac.compare_digest(nonce.encode(), form["nonce"][0].encode()):
+                self._login_page(destination, "로그인 화면을 새로 열었습니다. 다시 입력해 주세요.", 403)
+                return
+            address = self.client_address[0]
+            if secure:
+                address = self.headers.get("X-Forwarded-For", address).split(",")[-1].strip()
+            if not sessions.allow_attempt(address):
+                self._login_page(destination, "잠시 후 다시 시도해 주세요.", 429)
+                return
+            username = os.getenv("TAK_WEB_USERNAME", "").strip()
+            password = os.getenv("TAK_WEB_PASSWORD", "")
+            if not _credentials_match(form["username"][0].strip(), form["password"][0], username, password):
+                self._login_page(destination, "사용자 이름과 비밀번호를 확인해 주세요.", 403)
+                return
+            sessions.revoke(self._login_cookie("session"))
+            token = sessions.issue(username, password)
+            self._redirect(destination if destination in web_login.DESTINATIONS else "/",
+                           cookie=web_login.cookie("session", token, web_login.SESSION_SECONDS, secure))
+
         def _require_auth(self):
             username = os.getenv("TAK_WEB_USERNAME", "").strip()
             password = os.getenv("TAK_WEB_PASSWORD", "")
             if not username and not password and self.server.server_address[0] in {"127.0.0.1", "localhost"}:
                 return True
-            if _basic_auth_valid(self.headers.get("Authorization", ""), username, password):
+            session = self._login_cookie("session")
+            # A browser may keep sending its cached Basic header after explicit logout.
+            if session != "logged-out" and _basic_auth_valid(self.headers.get("Authorization", ""), username, password):
                 return True
+            if sessions.valid(session, username, password):
+                return True
+            if self.command == "GET" and "text/html" in self.headers.get("Accept", "").lower():
+                path = urlparse(self.path).path
+                self._redirect("/login?next=" + quote(path) if path in web_login.DESTINATIONS and path != "/" else "/login")
+                return False
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="TAK AUTO", charset="UTF-8"')
             self.send_header("Cache-Control", "no-store")
@@ -3495,6 +3570,9 @@ def create_handler():
                 self._respond(json.dumps(_health_payload(local_bind=local_bind)), content_type="application/json; charset=utf-8")
                 return
             request_path = urlparse(self.path).path
+            if request_path == "/login":
+                self._login_page(parse_qs(urlparse(self.path).query).get("next", ["/"])[0])
+                return
             if request_path == "/internal/longform-international/pending":
                 self._handle_international_render(False)
                 return
@@ -3649,6 +3727,20 @@ def create_handler():
             # use their own asset-store path and do not hold this lock.
             global _AI_PROVIDER_ACTION_IN_FLIGHT
             request_path = urlparse(self.path).path
+            if request_path == "/login":
+                self._login()
+                return
+            if request_path == "/logout":
+                self.close_connection = True
+                if not self._validate_post_security():
+                    return
+                if not hasattr(self, "_prefetched_form_body") and not self._valid_page_csrf_token():
+                    self._respond("탁자동 화면에서 다시 시도해 주세요.", 403)
+                    return
+                sessions.revoke(self._login_cookie("session"))
+                self._redirect("/login", cookie=web_login.cookie(
+                    "session", "logged-out", web_login.SESSION_SECONDS, self._secure_login()))
+                return
             if request_path == "/internal/longform-international/prepare":
                 self._handle_international_render(True)
                 return
