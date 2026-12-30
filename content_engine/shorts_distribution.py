@@ -173,7 +173,7 @@ def _buffer_caption(text):
 
 
 def prepare_review(asset, selected, configs, title, caption, secret, *, mode="selected", replacement_id="",
-                   cover_id="", direct=None, manual_url="", scheduled_local=""):
+                   cover_id="", direct=None, manual_url="", scheduled_local="", opening_title="", media_store=None):
     if mode in {"public", "daily_public"}:
         include_tiktok = mode == "public" and "tiktok" in selected
         selected = [*PUBLIC_PLATFORMS, *(("tiktok",) if include_tiktok else ())]
@@ -228,6 +228,15 @@ def prepare_review(asset, selected, configs, title, caption, secret, *, mode="se
         draft["cover_id"] = cover_id
     if replacement_id:
         draft["tiktok_replacement_id"] = replacement_id
+    if opening_title and mode == "public_selected":
+        from .shorts_opening import opening_copy
+        if getattr(asset, "source_sha256", ""):
+            raise ValueError("첫 화면 제목은 원본 영상에서 다시 만들어 주세요.")
+        video = opening_copy(media_store, asset, draft["sha256"], opening_title)
+        draft.update(source_sha256=draft["sha256"], opening_title=video.opening_title,
+                     asset_id=video.asset_id, sha256=video.sha256)
+        if cover_id:
+            draft["cover_asset_id"] = asset.asset_id
     now = datetime.now(timezone.utc)
     ticket = jwt.encode({"aud": PURPOSE, "iat": now, "exp": now + timedelta(minutes=15),
                          "draft": draft}, secret, algorithm="HS256")
@@ -246,7 +255,8 @@ def open_review(ticket, secret, current):
 
 
 def _upload_key(draft, platform):
-    identity = f"fanout:{platform}:{draft['targets'][platform]}:{draft['sha256']}"
+    source = draft.get("source_sha256", draft["sha256"])
+    identity = f"fanout:{platform}:{draft['targets'][platform]}:{source}"
     if platform == "tiktok" and draft.get("tiktok_replacement_id"):
         identity += f":replacement:{draft['tiktok_replacement_id']}"
     return f"upload:{sha256(identity.encode('utf-8')).hexdigest()}"
@@ -314,7 +324,8 @@ def _instagram_receipt(previous, account_id):
 
 def read_receipts(asset, configs, store, *, data_dir=None):
     """Look up the existing per-account claims without starting a publish or a retry."""
-    identity = {"sha256": digest(asset.path), "targets": {k: account["id"] for k, account in configs.items()}}
+    source = getattr(asset, "source_sha256", "") or digest(asset.path)
+    identity = {"sha256": source, "targets": {k: account["id"] for k, account in configs.items()}}
     results = {}
     for platform in identity["targets"]:
         previous = store.read_upload(_upload_key(identity, platform)) or {}
@@ -365,7 +376,7 @@ def retry_youtube_cover(draft, media_store, upload_store):
     video_id = previous.get("video_id")
     if not video_id:
         raise ValueError("기존 YouTube 영상의 게시 기록을 찾지 못했습니다. YouTube Studio에서 확인하세요.")
-    cover = media_store.cover_bytes(draft["asset_id"], cover_id)
+    cover = media_store.cover_bytes(draft.get("cover_asset_id", draft["asset_id"]), cover_id)
     client, _ = upload_client()
     if client.get_channel_profile().channel_id != channel_id:
         raise ValueError("YouTube 연결 채널이 검토한 채널과 다릅니다.")
@@ -529,7 +540,7 @@ def dispatch_review(draft, clip, store, *, data_dir, instagram_retry=False):
         key = _upload_key(draft, platform)
         direct = platform == "tiktok" and draft.get("tiktok_direct")
         if direct:
-            manual = store.read_upload(manual_tiktok_key(draft["sha256"]))
+            manual = store.read_upload(manual_tiktok_key(draft.get("source_sha256", draft["sha256"])))
             if manual:
                 return {"state": "manual", "id": manual["video_id"]}
         if platform == "tiktok" and draft.get("tiktok_replacement_id") and store.read_upload(key) is None:

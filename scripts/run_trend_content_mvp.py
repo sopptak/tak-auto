@@ -489,7 +489,7 @@ def _today_news_review():
 
 def _list_media_assets() -> list:
     try:
-        return _media_asset_store().list_assets()
+        return [asset for asset in _media_asset_store().list_assets() if not asset.source_sha256]
     except MediaAssetError:
         return []
 
@@ -4247,7 +4247,10 @@ def create_handler():
                     if mode not in {"selected", "public", "public_selected", "tiktok_record"} or (
                             "tiktok" in selected and mode not in {"public_selected", "tiktok_record"}):
                         raise ValueError("현재 쇼츠 게시 화면에서 지원하는 채널을 선택하세요.")
-                    asset = _media_asset_store().get_asset(field("asset"))
+                    media_store = _media_asset_store()
+                    asset = media_store.get_asset(field("asset"))
+                    if getattr(asset, "source_sha256", ""):
+                        raise ValueError("등록한 원본 영상을 선택해 주세요.")
                     direct = None
                     if mode == "public_selected" and "tiktok" in selected:
                         if _youtube_channel_vault().store.read_upload(manual_tiktok_key(digest(asset.path))):
@@ -4260,6 +4263,7 @@ def create_handler():
                         field("caption").strip(), _LOCAL_CSRF_TOKEN.encode(), mode=mode, cover_id=verified_cover(asset),
                         direct=direct, manual_url=field("manual_url").strip(),
                         scheduled_local=field("scheduled_local"),
+                        opening_title=field("opening_title"), media_store=media_store,
                     )
                     self._shorts_distribution_response(confirmation(draft, ticket, _LOCAL_CSRF_TOKEN))
                     return
@@ -4294,7 +4298,7 @@ def create_handler():
                     return
                 asset = _media_asset_store().get_asset(draft["asset_id"])
                 if draft.get("cover_id"):
-                    _media_asset_store().cover_bytes(asset.asset_id, draft["cover_id"])
+                    _media_asset_store().cover_bytes(draft.get("cover_asset_id", asset.asset_id), draft["cover_id"])
                 with tempfile.TemporaryDirectory(prefix="tak-shorts-approved-") as directory:
                     clip = Path(directory) / "approved.mp4"
                     copyfile(asset.path, clip)

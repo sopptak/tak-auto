@@ -55,6 +55,46 @@ class DistributionWebTests(TestCase):
         for entry in ("YouTube", "Threads", "Instagram", "비공개", 'name="confirm"'):
             self.assertIn(entry, html)
 
+    def test_opening_title_binds_reviewed_copy_but_retains_original_post_identity(self):
+        from html import unescape
+        import re
+        from content_engine.media_assets import MediaAssetStore
+        from scripts.review_and_send_short import digest
+
+        store = MediaAssetStore(self.asset.path.parent, "", allow_private_without_key=True)
+        original = self.asset.path.read_bytes()
+        asset = store.save_stream(io.BytesIO(original), len(original), "clip.mp4")
+        handler = self.handler(asset=asset.asset_id, title="경매에서 놓치기 쉬운 것", opening_title="경매의 함정",
+                               mode="public_selected", target=["youtube"])
+
+        def render(source, title, output):
+            self.assertEqual(title, "경매의 함정")
+            output.write_bytes(source.read_bytes() + b"rendered")
+
+        with patch.object(web, "_media_asset_store", return_value=store), \
+                patch("content_engine.shorts_opening._render", side_effect=render) as encode, \
+                patch("content_engine.shorts_distribution.dispatch_review") as send:
+            handler._handle_shorts_distribution(approve=False)
+            html = handler._shorts_distribution_response.call_args.args[0]
+            ticket = unescape(re.search(r'name="ticket" value="([^"]+)"', html)[1])
+            draft = open_review(ticket, web._LOCAL_CSRF_TOKEN.encode(), self.targets)
+            self.assertIn("첫 화면 제목 · 경매의 함정", html)
+            self.assertIn("/shorts-distribution/media/" + draft["asset_id"], html)
+            self.assertEqual(web._list_media_assets(), [asset])
+            self.assertEqual(asset.path.read_bytes(), original)
+            self.assertEqual(draft["sha256"], digest(store.get_asset(draft["asset_id"]).path))
+            self.assertEqual(_upload_key(draft, "youtube"),
+                             _upload_key({"sha256": digest(asset.path), "targets": draft["targets"]}, "youtube"))
+            handler._handle_shorts_distribution(approve=False)
+            encode.assert_called_once()
+            send.assert_not_called()
+            approved = self.handler(ticket=ticket, confirm="yes")
+            send.side_effect = lambda d, clip, *args, **kwargs: self.assertEqual(
+                clip.read_bytes(), original + b"rendered") or {}
+            with patch.object(web, "_youtube_channel_vault"):
+                approved._handle_shorts_distribution(approve=True)
+            send.assert_called_once()
+
     def test_thumbnail_is_previewed_and_bound_to_the_review(self):
         from html import unescape
         import re
