@@ -329,6 +329,7 @@ class YouTubeClient:
     stats_transport: YouTubeStatsTransport = _default_stats_transport
     status_transport: YouTubeStatusTransport = _default_status_transport
     channel_transport: YouTubeChannelTransport = _default_channel_transport
+    required_refresh_scopes: frozenset[str] = frozenset()
 
     @classmethod
     def from_environment_or_oauth(
@@ -412,6 +413,9 @@ class YouTubeClient:
         data = self.token_transport(
             self.client_id, self.client_secret, self.refresh_token, self.timeout_seconds
         )
+        # Google may omit scope when the original grant is unchanged.
+        if "scope" in data and not self.required_refresh_scopes.issubset(str(data["scope"]).split()):
+            raise YouTubeAPIError("갱신된 YouTube 토큰에 필요한 게시 권한이 없습니다.")
         return str(data["access_token"])
 
     def get_channel_profile(self) -> YouTubeChannelProfile:

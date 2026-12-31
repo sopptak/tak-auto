@@ -13,7 +13,7 @@ REF = "refs/heads/codex/phase1-ui-simplification"
 WORKFLOW = "sopptak/tak-auto/.github/workflows/longform-render.yml@" + REF
 PUBLIC_URL = "https://tak-auto-trend-factory.onrender.com"
 MAX_VIDEO = 48 * 1024 * 1024
-TOTAL_LIMIT = 256 * 1024 * 1024
+TOTAL_LIMIT = 320 * 1024 * 1024
 
 
 def authorize(header):
@@ -36,7 +36,7 @@ def script_hash(script):
 
 def pending(records):
     for item in sorted(records, key=lambda r: r["episode"]):
-        if item["status"] == "pending" and not item["video_url"] and not item["duration_seconds"]:
+        if item["episode"] <= 3 and item["status"] == "pending" and not item["video_url"] and not item["duration_seconds"]:
             return {"status": "render_pending", **{k: item[k] for k in ("episode", "revision", "title", "script")},
                     "script_sha256": script_hash(item["script"])}
     return {"status": "no_pending"}

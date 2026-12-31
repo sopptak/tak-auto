@@ -31,17 +31,17 @@ class LongformDashboardTests(unittest.TestCase):
         for code, cid in (("ar", "UCaDeAruzw2eTw2y6o40N8aQ"), ("th", "UCd1qWbwDSGvOVpw5YDXsJrA")):
             self.assertIn("/connections/oauth/youtube-longform-" + code, page)
             self.assertEqual(dash.CHANNELS[code][1], cid)
-            self.assertNotIn(code, dash.PRODUCTION_CHANNELS)
+            self.assertIn(code, dash.PRODUCTION_CHANNELS)
         for code in ("pt", "ta"):
             self.assertNotIn(code, dash.CHANNELS)
             self.assertNotIn("/connections/oauth/youtube-longform-" + code, page)
         self.assertIn("한국어 승인 대기", page)
 
     def test_initial_completion_gate_includes_replacement_languages(self):
-        rows = [row(code, episode=ep) for code in dash.PRODUCTION_CHANNELS for ep in range(1, 4)]
+        rows = [row(code, episode=ep) for code in dash.PRODUCTION_CHANNELS if code not in {"ar", "th"} for ep in range(1, 4)]
         page = dash.render(rows, 0)
         self.assertIn("10/12 게시", page)
-        self.assertIn("대체 언어 채널 연결 및 제작 검증", page)
+        self.assertIn("미제작 외국어 원고 등록 및 품질 검증", page)
         self.assertNotIn("다음 회차 한국어 제작", page)
         rows.extend(row(code, episode=ep) for code in ("ar", "th") for ep in range(1, 4))
         self.assertIn("다음 회차 한국어 제작", dash.render(rows, 0))
@@ -70,9 +70,9 @@ class LongformDashboardTests(unittest.TestCase):
 
     def test_shared_storage_budget(self):
         from content_engine.longform_media import TOTAL_LIMIT
-        self.assertEqual(TOTAL_LIMIT, 256 * 1024 * 1024)
+        self.assertEqual(TOTAL_LIMIT, 320 * 1024 * 1024)
         self.assertEqual(dash.LIMIT, TOTAL_LIMIT)
-        self.assertIn('/ 256 MiB', dash.render([], 0))
+        self.assertIn('/ 320 MiB', dash.render([], 0))
 
     def test_storage_gate_label(self):
         result=dash.render([row("ko","approved",episode=2)],dash.LIMIT-100)

@@ -329,7 +329,7 @@ def main():
     if item.get("status")=="no_pending":
         print("No pending localized episode")
         return
-    if (item.get("status")!="render_pending" or item.get("language")!=language
+    if (item.get("status")!="render_pending" or item.get("language")!=language or item.get("episode") not in (1,2,3)
             or hashlib.sha256(item["script"].encode("utf-8")).hexdigest()!=item["script_sha256"]):
         raise ValueError("Invalid render request")
     with tempfile.TemporaryDirectory(prefix="private-international-") as temp:

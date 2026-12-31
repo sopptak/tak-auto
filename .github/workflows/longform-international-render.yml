@@ -37,6 +37,8 @@ jobs:
           match = re.fullmatch(r"render-\d{4}-\d{2}-\d{2}-episode-\d+-([a-z]{2}(?:-[a-z]{2}){0,5})-r\d+", request)
           if not match:
               raise SystemExit("Invalid international render request format")
+          if int(request.split("-episode-")[1].split("-")[0]) not in (1, 2, 3):
+              raise SystemExit("Only episodes 1–3 are authorized")
           languages = match.group(1).split("-")
           permitted = {"ja", "hi", "en", "es", "id", "de", "bn", "vi", "fr", "ar", "th"}
           if len(languages) != len(set(languages)) or not set(languages) <= permitted:

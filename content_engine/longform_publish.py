@@ -292,6 +292,8 @@ def start_worker(stop):
                 for r in rows:
                     if stop.is_set():
                         break
+                    if r["episode"] > 3:
+                        continue
                     if r.get("publish_state") in {"queued","waiting_connection","waiting_thumbnail","private_processing","publish_check"}:
                         _job(db, r)
             except (DocumentStoreError, OSError, ValueError, KeyError, SocialOAuthError, YouTubeAPIError):

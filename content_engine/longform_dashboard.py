@@ -24,8 +24,7 @@ CHANNELS = {
     "fr": ("프랑스어", "UCBn5VFgT7HmK97QQtIjAgjw", "@secondhalf-wisdom-fr", "12~14분 목표"),
     "th": ("태국어", "UCd1qWbwDSGvOVpw5YDXsJrA", "@secondhalf-wisdom-th", "12~14분 목표"),
 }
-# New channels can be individually authorized before their render pipeline is enabled.
-PRODUCTION_CHANNELS = tuple(code for code in CHANNELS if code not in {"ar", "th"})
+PRODUCTION_CHANNELS = tuple(CHANNELS)
 # Retired pt/ta records remain in private storage, but are never selected for production.
 VIDEO_PREFIX = "https://www.youtube.com/watch?v="
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
@@ -142,11 +141,7 @@ def render(rows, total_bytes, metrics=None, metrics_error=False, *, connections=
         next_step = "한국어 검수 승인 대기"
     elif set(CHANNELS).issubset({r["language"] for r in published if r["episode"] == latest}) and (latest < 3 or initial_complete):
         next_step = "다음 회차 한국어 제작"
-    elif (latest >= 3 and not initial_complete and
-          set(PRODUCTION_CHANNELS).issubset({r["language"] for r in published if r["episode"] == latest})
-          and any(code not in PRODUCTION_CHANNELS for code in CHANNELS)):
-        next_step = "대체 언어 채널 연결 및 제작 검증"
-    elif any(r["language"] != "ko" and r["episode"] == latest and r["status"] == "review_ready" for r in active):
+    elif any(r["language"] != "ko" and r["status"] == "review_ready" for r in active):
         next_step = "외국어 채널 연결 및 자동 게시"
     elif remaining < BATCH_BUDGET:
         next_step = "저장 공간 확인 후 외국어 제작"
@@ -163,9 +158,7 @@ def render(rows, total_bytes, metrics=None, metrics_error=False, *, connections=
             state = "한국어 승인 대기"
         connection = ""
         if code != "ko":
-            if code not in PRODUCTION_CHANNELS:
-                state = "신규 언어 제작 준비 중"
-            elif current and current["status"] == "review_ready":
+            if current and current["status"] == "review_ready":
                 state = publication_states.get((code, latest), "자동 게시 대기" if connections.get(code) else "채널 연결 대기")
             connection = (f'<p class="note">{"자동 게시 연결 완료" if connections.get(code) else "자동 게시 연결 필요"}</p>'
                           + _link("/connections/oauth/youtube-longform-"+code, "채널 다시 연결" if connections.get(code) else "채널 연결"))

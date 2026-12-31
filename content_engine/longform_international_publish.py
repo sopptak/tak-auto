@@ -23,7 +23,6 @@ from .social_oauth import SocialOAuthError
 from .youtube_publisher import YouTubeClient, YouTubeAPIError
 from .youtube_shorts_workflow import YouTubeChannelVault, YouTubeWorkflowStore, verified_upload_channel
 
-# OAuth allowlist is broader than the currently verified render/publish pipeline.
 ACTIVE_LANGUAGES = tuple(code for code in CHANNELS if code != "ko")
 PUBLISH_READY_LANGUAGES = tuple(code for code in PRODUCTION_CHANNELS if code != "ko")
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
@@ -138,9 +137,8 @@ def connected(language):
 def client(language):
     item = channel(language)
     c = YouTubeClient(os.environ["YOUTUBE_OAUTH_CLIENT_ID"].strip(),
-                      os.environ["YOUTUBE_OAUTH_CLIENT_SECRET"].strip(), item["refresh_token"])
-    if c.get_channel_profile().channel_id != target(language):
-        raise ValueError("외국어 전용 YouTube 채널 ID가 일치하지 않습니다.")
+                      os.environ["YOUTUBE_OAUTH_CLIENT_SECRET"].strip(), item["refresh_token"],
+                      required_refresh_scopes=frozenset({UPLOAD_SCOPE, EDIT_SCOPE}))
     return c
 
 
@@ -161,7 +159,7 @@ def validate(item):
     if language not in PUBLISH_READY_LANGUAGES:
         raise ValueError("신규 언어는 아직 영상 제작 검증 중입니다.")
     voice, minimum, maximum, cap = LANGS[language]
-    if (type(item["episode"]) is not int or item["episode"] < 1 or
+    if (type(item["episode"]) is not int or not 1 <= item["episode"] <= 3 or
             type(item["revision"]) is not int or item["revision"] < 1 or
             not 1 <= len(item["title"].strip()) <= 100 or any(c in item["title"] for c in "<>") or
             not minimum <= item["duration"] <= maximum or
@@ -182,7 +180,7 @@ class PublishStore(InternationalStore):
             rows = conn.execute("""SELECT i.language,i.episode,i.revision,i.title,i.duration_seconds,
                 octet_length(i.video),i.sha256,i.voice,i.chapters,i.youtube_video_id
                 FROM tak_auto_private.longform_international i
-                WHERE i.language = ANY(%s) AND i.status='review_ready' AND i.video IS NOT NULL
+                WHERE i.language = ANY(%s) AND i.episode BETWEEN 1 AND 3 AND i.status='review_ready' AND i.video IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM tak_auto_private.longform_international p
                     WHERE p.language=i.language AND p.episode=i.episode AND p.status='published')
                   AND EXISTS (SELECT 1 FROM tak_auto_private.content_documents d
@@ -327,6 +325,7 @@ def _job(db, item, build_client=client, report=lambda stage: None):
     # Verify actual selected channel at use time even if an injected client is provided.
     if c.get_channel_profile().channel_id != target(lang):
         raise ValueError("Unexpected destination channel")
+    report("channel_verified")
     if not state:
         body = description(item)
         if len(body.encode("utf-8")) > 5000 or any(x in body for x in "<>"):

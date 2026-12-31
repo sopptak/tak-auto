@@ -89,7 +89,7 @@ class InternationalStore(PostgresDocumentStore):
         with self._connection() as conn:
             row = conn.execute("""SELECT i.episode,i.revision,i.title,i.script,i.logo_b64
               FROM tak_auto_private.longform_international i
-              WHERE i.language=%s AND i.status='pending' AND i.video IS NULL
+              WHERE i.language=%s AND i.episode BETWEEN 1 AND 3 AND i.status='pending' AND i.video IS NULL
                 AND NOT EXISTS (SELECT 1 FROM tak_auto_private.longform_international p
                     WHERE p.language=i.language AND p.episode=i.episode AND p.status IN ('review_ready','published'))
                 AND EXISTS (SELECT 1 FROM tak_auto_private.content_documents d

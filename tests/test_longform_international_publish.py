@@ -33,15 +33,28 @@ class ForeignPublicationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.validate({**self.item, "language": code})
 
-    def test_replacement_connection_but_publish_blocked(self):
+    def test_replacement_channels_require_verified_video_and_first_three_episodes(self):
         for code, cid in (("ar", "UCaDeAruzw2eTw2y6o40N8aQ"), ("th", "UCd1qWbwDSGvOVpw5YDXsJrA")):
             self.assertEqual(p.target(code), cid)
-            self.assertNotIn(code, p.PUBLISH_READY_LANGUAGES)
+            self.assertIn(code, p.PUBLISH_READY_LANGUAGES)
+            item = {**self.item, "language": code, "duration": 795, "voice": p.LANGS[code][0]}
+            p.validate(item)
+            with self.assertRaises(ValueError):
+                p.validate({**item, "episode": 4})
             with self.assertRaises(ValueError):
                 p.validate({**self.item, "language": code})
         for code in ("pt", "ta"):
             with self.assertRaises(ValueError):
                 p.target(code)
+
+    def test_refresh_must_not_lose_publication_scope(self):
+        client = p.YouTubeClient("id", "secret", "refresh",
+            required_refresh_scopes=frozenset({p.UPLOAD_SCOPE, p.EDIT_SCOPE}),
+            token_transport=lambda *args: {"access_token": "test", "scope": p.UPLOAD_SCOPE},
+            channel_transport=Mock())
+        with self.assertRaises(p.YouTubeAPIError):
+            client.get_channel_profile()
+        client.channel_transport.assert_not_called()
 
     def test_exact_parent_publication(self):
         record = dict(episode=2, revision=1, status="published", published_url=p.VIDEO_PREFIX+"abcdefghijk")
