@@ -2876,7 +2876,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <p class="stage-two"><a href="/performance" style="color:#d4def0">📈 전체 콘텐츠 성과 대시보드</a> · <a href="/performance/insights" style="color:#d4def0">성과 인사이트</a></p>
 {"<p>임시 저장소 사용 중: 영속 저장 경로를 사용할 수 없어 임시 저장소를 사용 중입니다. 재시작·재배포 시 데이터가 사라질 수 있습니다.</p>" if USING_EPHEMERAL_STORAGE and not data_storage_persistent else ""}</header>
 {error_html}
-{('<nav class="dashboard-nav" aria-label="작업 바로가기"><a href="#blog-workspace">블로그 원고</a><a href="#shorts-workspace">쇼츠 올리기</a><a href="/longform-review">롱폼 검수</a><a href="/longform-review/international">5개 채널 운영</a></nav><div class="dashboard-columns"><section class="dashboard-blog" id="blog-workspace" aria-label="블로그 원고"><h2>블로그 원고</h2>') if dashboard_panel else '<nav><a href="/longform-review">롱폼 검수</a><a href="/longform-review/international">5개 채널 운영</a></nav>'}
+{('<nav class="dashboard-nav" aria-label="작업 바로가기"><a href="#blog-workspace">블로그 원고</a><a href="#shorts-workspace">쇼츠 올리기</a><a href="/longform-review">롱폼 검수</a><a href="/longform-review/international">12개 채널 운영</a></nav><div class="dashboard-columns"><section class="dashboard-blog" id="blog-workspace" aria-label="블로그 원고"><h2>블로그 원고</h2>') if dashboard_panel else '<nav><a href="/longform-review">롱폼 검수</a><a href="/longform-review/international">12개 채널 운영</a></nav>'}
 <nav class="toolbar draft-nav free-only" aria-label="원고 작업">
 <a href="#scout-trends" data-step-link="source">1. 소재 찾기</a>
 <a href="#free-import" data-step-link="paste">2. 답변 붙여넣기</a>

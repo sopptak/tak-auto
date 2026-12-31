@@ -27,6 +27,22 @@ class LongformPublicationTests(unittest.TestCase):
         self.assertIn("검수 승인 및 공개 게시", lf.page(rows, "token", auto_mode=True))
         self.assertIn("자동 게시 대기", lf.page(queued, "token", auto_mode=True))
 
+    def test_daily_review_single_approval_for_completed_revision(self):
+        rows = record()
+        item = rows[0]
+        item.update(episode=4, duration_seconds=0, video_url="", thumbnail_url="")
+        self.assertNotIn("한국어 승인 · 12개 채널 자동 게시", lf.page(rows, "token", auto_mode=True))
+        with self.assertRaises(ValueError):
+            pub.approve(rows, 4, 1, "")
+        item.update(duration_seconds=2100, video_url=pub.PUBLIC_URL+"/longform-review/video/4/1",
+                    thumbnail_url=pub.PUBLIC_URL+"/longform-review/thumbnail/4/1")
+        page = lf.page(rows, "token", auto_mode=True)
+        self.assertEqual(page.count("한국어 승인 · 12개 채널 자동 게시"), 1)
+        self.assertIn("<video controls", page)
+        queued = pub.approve(rows, 4, 1, "")
+        self.assertEqual(queued[0]["publish_state"], "queued")
+        self.assertNotIn("한국어 승인 · 12개 채널 자동 게시", lf.page(queued, "token", auto_mode=True))
+
     def test_existing_approved_not_automatically_queued(self):
         approved = lf.review(record(),1,1,"approved","")
         self.assertNotIn("publish_state",approved[0])
