@@ -23,8 +23,12 @@ BRAND = {
     "vi": 'Nửa Sau Cuộc Đời - Trí Tuệ Sống | Tập {episode}',
     "fr": 'La seconde moitié de la vie - Sagesse de vivre | Épisode {episode}',
     "ta": 'வாழ்க்கையின் இரண்டாம் பாதி - வாழ்வின் ஞானம் | பகுதி {episode}',
+    "ar": "النصف الثاني من الحياة - حكمة الحياة | الحلقة {episode}",
+    "th": "ครึ่งหลังของชีวิต - ปัญญาในการดำเนินชีวิต | ตอนที่ {episode}",
 }
 CAPTIONS = {
+    "ar": {"schopenhauer": "آرثر شوبنهاور · فيلسوف حكمة الحياة", "money": "كوينتن ماسيس · الصراف وزوجته", "family": "يان ستين · الموسيقى العائلية", "giving": "فنسنت فان غوخ · السامري الصالح", "plans": "يوهانس فيرمير · امرأة تكتب رسالة", "anger": "يان ستين · خلاف حول لعبة الورق"},
+    "th": {"schopenhauer": "อาร์เทอร์ โชเพนเฮาเออร์ · นักปรัชญาแห่งชีวิต", "money": "เควนติน มัสซีส์ · คนแลกเงินกับภรรยา", "family": "ยาน สตีน · ดนตรีในครอบครัว", "giving": "วินเซนต์ แวน โก๊ะ · ผู้ช่วยเหลือคนบาดเจ็บ", "plans": "โยฮันเนส เฟอร์เมียร์ · หญิงเขียนจดหมาย", "anger": "ยาน สตีน · การโต้เถียงขณะเล่นไพ่"},
     "hi": {
         "schopenhauer": "आर्थर शोपेनहावर - जीवन के चिंतक",
         "money": "क्विंटन मैसिस - पैसे गिनता दंपती",
@@ -76,6 +80,14 @@ CAPTIONS = {
 
 
 def font(size, serif=True):
+    if LANGUAGE in ("ar", "th"):
+        if os.name == "nt":
+            raise RuntimeError("RTL/Thai renderer requires verified Noto fonts and shaping")
+        from PIL import features
+        if not features.check("raqm"):
+            raise RuntimeError("Arabic/Thai requires Raqm shaping")
+        family = ("NaskhArabic" if serif else "SansArabic") if LANGUAGE == "ar" else ("SerifThai" if serif else "SansThai")
+        return ImageFont.truetype(f"/usr/share/fonts/truetype/noto/Noto{family}-Bold.ttf", size, layout_engine=ImageFont.Layout.RAQM)
     if LANGUAGE in ("bn","ta"):
         if os.name == "nt":
             return ImageFont.truetype("C:/Windows/Fonts/Nirmala.ttc", size, index=0)
@@ -111,6 +123,13 @@ def tokens(value):
     # because its first token is too long.
     if cjk():
         return list(value)
+    if LANGUAGE == "th":
+        # Dictionary word boundaries preserve Thai combining marks and clusters.
+        from pythainlp.tokenize import word_tokenize
+        parts = word_tokenize(value, engine="newmm", keep_whitespace=True)
+        if "".join(parts) != value:
+            raise ValueError("Thai tokenizer changed source text")
+        return parts
     return re.findall(r"\s*\S+|\s+$", value)
 
 
@@ -118,7 +137,7 @@ def wrap(units, f):
     out, line, n = [], "", 1
     for i, unit in enumerate(units):
         value=unit[2]
-        if i and not cjk():
+        if i and not cjk() and (LANGUAGE != "th" or unit[0] > units[i-1][1]):
             value=" "+value
         first=True
         for piece in tokens(value):
@@ -132,6 +151,8 @@ def wrap(units, f):
                     piece=piece.lstrip()
                 sep=""
                 line+=piece
+            if LANGUAGE in ("ar", "th") and f.getlength(line)>WIDTH:
+                raise ValueError("Localized word exceeds caption width")
             if piece:
                 out.append((i,first,sep,piece))
                 first=False
@@ -141,7 +162,7 @@ def wrap(units, f):
 def sentence_units(source,f):
     # Complete sentence boundaries, including Japanese/Chinese punctuation
     # with no following space and Western quoted sentence endings.
-    pattern=r".+?(?:[।॥。！？]+[”’」』\x22']*|[.!?…]+[”’」』\x22']*(?=\s|$)|$)"
+    pattern=r".+?(?:[।॥。！？؟]+[”’」』\x22']*|[.!?…]+[”’」』\x22']*(?=\s|$)|$)"
     units=[]
     for match in re.finditer(pattern,source):
         raw=match.group()
@@ -158,13 +179,21 @@ def sentence_units(source,f):
         while start<b:
             best=start
             preferred=None
-            for k in range(start+1,b+1):
-                if k<b and not cjk() and not (source[k].isspace() or source[k-1] in ",;:—"):
+            ends = range(start+1,b+1)
+            if LANGUAGE == "th":
+                end = start
+                thai_ends = []
+                for piece in tokens(source[start:b]):
+                    end += len(piece)
+                    thai_ends.append(end)
+                ends = thai_ends
+            for k in ends:
+                if k<b and not cjk() and LANGUAGE != "th" and not (source[k].isspace() or source[k-1] in ",;:—،؛"):
                     continue
                 if wrap([(start,k,source[start:k].strip())],f)[0]>LINES:
                     break
                 best=k
-                if source[k-1] in ",;:，；、：":
+                if source[k-1] in ",;:，；、：،؛":
                     preferred=k
             if best<=start:
                 raise ValueError("Unfit text")
@@ -208,7 +237,7 @@ def caption_rows(text,boundaries,duration):
         raise ValueError("No speech boundary match")
     # Refuse a long unanchored stretch rather than invent a synchronization.
     all_anchors=[(0,0.0)]+anchors+[(len(source),duration)]
-    if max(b[0]-a[0] for a,b in zip(all_anchors,all_anchors[1:])) > (145 if cjk() else 240):
+    if max(b[0]-a[0] for a,b in zip(all_anchors,all_anchors[1:])) > (145 if cjk() or LANGUAGE == "th" else 240):
         raise ValueError("Insufficient speech boundary coverage")
     positions=[p for p,_ in anchors]
     def start_at(pos):
@@ -289,7 +318,7 @@ def backdrop(path,item,key,chapter,assets_path=None):
 
 
 def write_ass(path,cues):
-    family={"hi":"Noto Serif Devanagari", "bn":"Noto Serif Bengali", "ta":"Noto Serif Tamil", "zh_TW":"Noto Serif CJK TC", "id":"Noto Serif", "pt":"Noto Serif", "de":"Noto Serif", "vi":"Noto Serif", "fr":"Noto Serif"}.get(LANGUAGE,"Noto Serif CJK JP")
+    family={"ar":"Noto Naskh Arabic", "th":"Noto Serif Thai", "hi":"Noto Serif Devanagari", "bn":"Noto Serif Bengali", "ta":"Noto Serif Tamil", "zh_TW":"Noto Serif CJK TC", "id":"Noto Serif", "pt":"Noto Serif", "de":"Noto Serif", "vi":"Noto Serif", "fr":"Noto Serif"}.get(LANGUAGE,"Noto Serif CJK JP")
     header=f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
@@ -304,5 +333,7 @@ Style: Narration,{family},{BODY_SIZE},&H0061D2FF,&H00EBF9FF,&H00131517,&H0013151
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    lines=[f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{{\\an4\\pos(95,580)}}{p}" for a,b,p in cues]
+    # Logical-order Arabic is shaped by libass/FriBidi. Keep the right edge of the left subtitle panel fixed.
+    positioning = r"{\an6\pos(1065,580)}" if LANGUAGE == "ar" else r"{\an4\pos(95,580)}"
+    lines=[f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{positioning}{p}" for a,b,p in cues]
     path.write_text(header+"\n".join(lines)+"\n",encoding="utf-8")

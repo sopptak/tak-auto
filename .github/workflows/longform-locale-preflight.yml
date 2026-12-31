@@ -1,0 +1,41 @@
+name: Arabic and Thai render preflight
+on:
+  push:
+    branches:
+      - codex/phase1-ui-simplification
+    paths:
+      - .github/longform-locale-preflight-request.txt
+      - .github/workflows/longform-locale-preflight.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tak-auto-locale-preflight
+  cancel-in-progress: false
+
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        language: [ar, th]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install bounded free test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core
+          python -m pip install edge-tts==7.4.0 Pillow==12.0.0 pythainlp==5.1.2
+      - name: Compile and render synthetic speech sample
+        run: |
+          python -m py_compile scripts/longform_international_layout.py scripts/longform_locale_preflight.py
+          python scripts/longform_locale_preflight.py ${{ matrix.language }}
