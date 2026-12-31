@@ -70,9 +70,9 @@ class LongformDashboardTests(unittest.TestCase):
 
     def test_shared_storage_budget(self):
         from content_engine.longform_media import TOTAL_LIMIT
-        self.assertEqual(TOTAL_LIMIT, 320 * 1024 * 1024)
+        self.assertEqual(TOTAL_LIMIT, 384 * 1024 * 1024)
         self.assertEqual(dash.LIMIT, TOTAL_LIMIT)
-        self.assertIn('/ 320 MiB', dash.render([], 0))
+        self.assertIn('/ 384 MiB', dash.render([], 0))
 
     def test_storage_gate_label(self):
         result=dash.render([row("ko","approved",episode=2)],dash.LIMIT-100)

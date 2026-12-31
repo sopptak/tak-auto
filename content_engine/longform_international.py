@@ -75,7 +75,9 @@ def approved_parent(records, episode, revision):
     """Later localized revisions must match the explicitly approved Korean source."""
     return isinstance(records, list) and any(
         isinstance(r, dict) and r.get("episode") == episode
-        and r.get("status") in ("approved", "published")
+        and (r.get("status") in ("approved", "published") if episode <= 3
+             else r.get("status") == "published" and r.get("publish_state") == "published"
+             and r.get("publish_channel_id") == "UCkiolKmHO1q-jhuq4YNhdCg")
         and (episode == 1 or r.get("revision") == revision)
         for r in records)
 
@@ -84,18 +86,20 @@ class InternationalStore(PostgresDocumentStore):
     def pending(self, language):
         if language not in LANGS:
             raise ValueError("Invalid language")
-        if language == "zh_TW":
+        if language in {"zh_TW", "pt", "ta"}:
             return {"status":"no_pending"}
         with self._connection() as conn:
             row = conn.execute("""SELECT i.episode,i.revision,i.title,i.script,i.logo_b64
               FROM tak_auto_private.longform_international i
-              WHERE i.language=%s AND i.episode BETWEEN 1 AND 3 AND i.status='pending' AND i.video IS NULL
+              WHERE i.language=%s AND i.status='pending' AND i.video IS NULL
                 AND NOT EXISTS (SELECT 1 FROM tak_auto_private.longform_international p
                     WHERE p.language=i.language AND p.episode=i.episode AND p.status IN ('review_ready','published'))
                 AND EXISTS (SELECT 1 FROM tak_auto_private.content_documents d
                     CROSS JOIN LATERAL jsonb_array_elements(d.payload) e
                     WHERE d.key='longform_review' AND e->>'episode'=i.episode::text
                     AND e->>'status' IN ('approved','published')
+                    AND (i.episode<=3 OR (e->>'status'='published' AND e->>'publish_state'='published'
+                        AND e->>'publish_channel_id'='UCkiolKmHO1q-jhuq4YNhdCg'))
                     AND (i.episode=1 OR e->>'revision'=i.revision::text))
               ORDER BY i.episode,i.revision LIMIT 1""", (language,)).fetchone()
             if row:
@@ -124,7 +128,7 @@ class InternationalStore(PostgresDocumentStore):
             parent = conn.execute("SELECT payload FROM tak_auto_private.content_documents WHERE key='longform_review' FOR UPDATE").fetchone()
             if not parent:
                 return {"status":"storage_unavailable"}
-            if language == "zh_TW" or not approved_parent(parent[0], m["episode"], m["revision"]):
+            if language in {"zh_TW","pt","ta"} or not approved_parent(parent[0], m["episode"], m["revision"]):
                 return {"status":"approval_required"}
             if conn.execute("""SELECT 1 FROM tak_auto_private.longform_international
                 WHERE language=%s AND episode=%s AND status IN ('review_ready','published')""",

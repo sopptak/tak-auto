@@ -1,4 +1,5 @@
 """Private longform renderer authorization and durable review assets."""
+import base64
 from hashlib import sha256
 import json
 import re
@@ -13,7 +14,8 @@ REF = "refs/heads/codex/phase1-ui-simplification"
 WORKFLOW = "sopptak/tak-auto/.github/workflows/longform-render.yml@" + REF
 PUBLIC_URL = "https://tak-auto-trend-factory.onrender.com"
 MAX_VIDEO = 48 * 1024 * 1024
-TOTAL_LIMIT = 320 * 1024 * 1024
+TOTAL_LIMIT = 384 * 1024 * 1024
+MAX_HEADER = 512 * 1024
 
 
 def authorize(header):
@@ -36,16 +38,19 @@ def script_hash(script):
 
 def pending(records):
     for item in sorted(records, key=lambda r: r["episode"]):
-        if item["episode"] <= 3 and item["status"] == "pending" and not item["video_url"] and not item["duration_seconds"]:
+        if item["status"] == "pending" and not item["video_url"] and not item["duration_seconds"]:
+            if item["episode"] > 3 and not all(any(r["episode"] == ep and r["status"] == "published"
+                                                   for r in records) for ep in range(1, item["episode"])):
+                continue
             return {"status": "render_pending", **{k: item[k] for k in ("episode", "revision", "title", "script")},
-                    "script_sha256": script_hash(item["script"])}
+                    "cover_lines": item.get("cover_lines", []), "script_sha256": script_hash(item["script"])}
     return {"status": "no_pending"}
 
 
 def read_upload(stream, length):
-    if not 12 < length <= MAX_VIDEO + 16000:
+    if not 12 < length <= MAX_VIDEO + MAX_HEADER:
         raise ValueError("Invalid upload length")
-    line = stream.readline(min(length, 16000))
+    line = stream.readline(min(length, MAX_HEADER))
     if not line.endswith(b"\n"):
         raise ValueError("Invalid upload metadata")
     m = json.loads(line)
@@ -61,6 +66,19 @@ def read_upload(stream, length):
     video = stream.read(size)
     if len(video) != size or video[4:8] != b"ftyp" or sha256(video).hexdigest() != m["sha256"]:
         raise ValueError("Incomplete or corrupt MP4")
+    if m["episode"] >= 4:
+        from io import BytesIO
+        from PIL import Image
+        if not isinstance(m.get("cover_b64"), str) or not m["cover_b64"]:
+            raise ValueError("Missing cover")
+        cover = base64.b64decode(m["cover_b64"], validate=True)
+        try:
+            with Image.open(BytesIO(cover)) as image:
+                if image.format != "JPEG" or image.size != (1280, 720):
+                    raise ValueError("Invalid cover")
+                image.load()
+        except OSError:
+            raise ValueError("Invalid cover") from None
     return m, video
 
 
@@ -93,6 +111,16 @@ class LongformMediaStore(PostgresDocumentStore):
                 total += conn.execute("SELECT coalesce(sum(octet_length(video)),0) FROM tak_auto_private.longform_international").fetchone()[0]
             if total + len(video) > TOTAL_LIMIT:
                 return {"status": "storage_limit"}
+            if m["episode"] >= 4:
+                from .longform_publish import thumbnail_key
+                item = next(r for r in updated if r["episode"] == m["episode"])
+                url = f"{PUBLIC_URL}/longform-review/thumbnail/{m['episode']}/{m['revision']}"
+                item["thumbnail_url"] = url
+                cover = base64.b64decode(m["cover_b64"], validate=True)
+                payload = {"source_url": url, "image_b64": m["cover_b64"], "sha256": sha256(cover).hexdigest()}
+                conn.execute("""INSERT INTO tak_auto_private.youtube_shorts_state(key,payload)
+                              VALUES (%s,%s::jsonb)""",
+                             (thumbnail_key(m["episode"], m["revision"]), json.dumps(payload)))
             conn.execute("""INSERT INTO tak_auto_private.longform_videos(episode, revision, sha256, video)
                             VALUES (%s,%s,%s,%s)""", (m["episode"], m["revision"], m["sha256"], video))
             conn.execute("UPDATE tak_auto_private.content_documents SET payload=%s::jsonb,updated_at=now() WHERE key='longform_review'",

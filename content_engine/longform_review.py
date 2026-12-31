@@ -129,7 +129,15 @@ def page(records, csrf, error="", *, auto_mode=False, connected=False):
                 publication_note = '<p class="publication-note">이전에 승인한 회차입니다. 공개 게시 버튼을 누르면 롱폼 채널에 게시를 요청합니다.</p>'
         if auto_mode and r["status"] != "published" and not r.get("publish_state"):
             btn = "공개 게시 시작" if r["status"] == "approved" else "검수 승인 및 공개 게시"
+            if r["episode"] >= 4:
+                btn = "한국어 승인 · 12개 채널 자동 게시"
+                publication_note = ("한국어 공개 확인 후 같은 회차의 외국어 11편을 차례로 제작·게시합니다."
+                                    if r.get("video_url") else "한국어 완성본 제작 중입니다.")
+                if r.get("video_url"):
+                    publication_note += f'<video controls preload="metadata" style="width:100%;max-width:860px" poster="{escape(r["thumbnail_url"])}" src="{escape(r["video_url"])}"></video>'
             actions = f'''<form action="/longform-review/decision" method="post"><input type="hidden" name="_tak_csrf" value="{escape(csrf)}"><input type="hidden" name="episode" value="{r['episode']}"><input type="hidden" name="revision" value="{r['revision']}"><label>검수 의견<textarea name="note" maxlength="4000" rows="3">{escape(r['note'])}</textarea></label><div class="buttons"><button name="status" value="approve_publish">{btn}</button><button class="secondary" name="status" value="revision">수정 요청</button></div></form>'''
+            if r["episode"] >= 4 and not r.get("video_url"):
+                actions = ""
         elif not auto_mode and r["status"] != "published":
             publish = '<label>직접 게시한 영상 URL<input name="published_url" type="url"></label><button name="status" value="published">직접 게시 완료 기록</button>' if r["status"] == "approved" else ''
             approve = '<button name="status" value="approved">검수 승인 (게시 안 됨)</button>' if r["status"] != "approved" else ''

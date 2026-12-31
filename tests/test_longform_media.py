@@ -27,6 +27,25 @@ class LongformMediaTests(unittest.TestCase):
         self.assertIsNone(m.update_record([dict(item, script="Changed")], meta))
         self.assertIsNone(m.update_record([dict(item, status="approved")], meta))
 
+    def test_new_episode_requires_prior_publication_and_verified_cover(self):
+        import base64
+        from PIL import Image
+        item = dict(self.record(), episode=4, cover_lines=["은퇴 후", "점심 한 끼가", "왜 서운할까?"])
+        self.assertEqual(m.pending([item])["status"], "no_pending")
+        parents = [dict(self.record(), episode=n, status="published") for n in range(1, 4)]
+        self.assertEqual(m.pending([item, *parents])["cover_lines"], item["cover_lines"])
+        video = b"\0\0\0\x20ftypfake-video"
+        meta = dict(self.metadata(video), episode=4)
+        def read():
+            package = json.dumps(meta).encode() + b"\n" + video
+            return m.read_upload(io.BytesIO(package), len(package))
+        with self.assertRaises(ValueError):
+            read()
+        cover = io.BytesIO()
+        Image.new("RGB", (1280, 720)).save(cover, "JPEG")
+        meta["cover_b64"] = base64.b64encode(cover.getvalue()).decode()
+        self.assertEqual(read(), (meta, video))
+
     def test_upload_integrity(self):
         video = b"\0\0\0\x20ftypfake-video"
         meta = self.metadata(video)

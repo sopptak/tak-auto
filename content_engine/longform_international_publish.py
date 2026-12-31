@@ -148,6 +148,8 @@ def approved_parent(records, episode, revision):
     return isinstance(records, list) and any(
         isinstance(r, dict) and r.get("episode") == episode and r.get("revision") == revision
         and r.get("status") == "published" and r.get("published_url")
+        and (episode <= 3 or (r.get("publish_state") == "published"
+             and r.get("publish_channel_id") == CHANNELS["ko"][1]))
         and str(r["published_url"]).startswith(VIDEO_PREFIX)
         and VIDEO_ID.fullmatch(str(r["published_url"])[len(VIDEO_PREFIX):])
         for r in records)
@@ -159,7 +161,7 @@ def validate(item):
     if language not in PUBLISH_READY_LANGUAGES:
         raise ValueError("신규 언어는 아직 영상 제작 검증 중입니다.")
     voice, minimum, maximum, cap = LANGS[language]
-    if (type(item["episode"]) is not int or not 1 <= item["episode"] <= 3 or
+    if (type(item["episode"]) is not int or not 1 <= item["episode"] <= 100000 or
             type(item["revision"]) is not int or item["revision"] < 1 or
             not 1 <= len(item["title"].strip()) <= 100 or any(c in item["title"] for c in "<>") or
             not minimum <= item["duration"] <= maximum or
@@ -180,7 +182,7 @@ class PublishStore(InternationalStore):
             rows = conn.execute("""SELECT i.language,i.episode,i.revision,i.title,i.duration_seconds,
                 octet_length(i.video),i.sha256,i.voice,i.chapters,i.youtube_video_id
                 FROM tak_auto_private.longform_international i
-                WHERE i.language = ANY(%s) AND i.episode BETWEEN 1 AND 3 AND i.status='review_ready' AND i.video IS NOT NULL
+                WHERE i.language = ANY(%s) AND i.status='review_ready' AND i.video IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM tak_auto_private.longform_international p
                     WHERE p.language=i.language AND p.episode=i.episode AND p.status='published')
                   AND EXISTS (SELECT 1 FROM tak_auto_private.content_documents d
@@ -265,7 +267,8 @@ class PublishStore(InternationalStore):
             if not parent or not approved_parent(parent[0], ep, rev):
                 return False
             row = conn.execute("""UPDATE tak_auto_private.longform_international
-                SET status='published',published_url=%s,published_at=now(),updated_at=now()
+                SET status='published',published_url=%s,published_at=now(),updated_at=now(),
+                    video=CASE WHEN episode>=4 THEN NULL ELSE video END
                 WHERE language=%s AND episode=%s AND revision=%s AND sha256=%s AND status='review_ready'
                   AND youtube_video_id=%s RETURNING episode""",
                 (VIDEO_PREFIX+video_id,lang,ep,rev,item["sha256"],video_id)).fetchone()

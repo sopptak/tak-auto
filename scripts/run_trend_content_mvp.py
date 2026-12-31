@@ -3585,6 +3585,28 @@ def create_handler():
             if request_path == "/internal/longform/pending":
                 self._handle_longform_render(False)
                 return
+            if request_path.startswith("/longform-review/thumbnail/"):
+                if not self._require_auth():
+                    return
+                parts = request_path.removeprefix("/longform-review/thumbnail/").split("/")
+                if len(parts) != 2 or any(not re.fullmatch(r"[0-9]{1,6}", p) for p in parts):
+                    self._respond("Not found", 404, "text/plain")
+                    return
+                episode, revision = map(int, parts)
+                store = longform_publish.store()
+                item = next((r for r in store.read("longform_review", [])
+                             if r["episode"] == episode and r["revision"] == revision), None)
+                image = store.thumbnail(item) if item and item.get("thumbnail_url") else None
+                if not image:
+                    self._respond("Not found", 404, "text/plain")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(image)))
+                self.send_header("Cache-Control", "private, no-store")
+                self.end_headers()
+                self.wfile.write(image)
+                return
             if request_path.startswith("/longform-review/video/"):
                 self._serve_longform_video(request_path)
                 return

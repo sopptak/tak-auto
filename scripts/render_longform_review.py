@@ -361,8 +361,36 @@ async def narration(root, sections, rate):
     return durations, chapter_wavs, chapter_cues, chapter_summaries
 
 
+def create_cover(item, key):
+    from io import BytesIO
+    from PIL import Image, ImageDraw, ImageFont
+    lines = item.get("cover_lines") or [item["title"]]
+    if len(lines) != 3 or any(not isinstance(line, str) or not 1 <= len(line) <= 14 for line in lines):
+        raise ValueError("Three short cover lines required")
+    assets = json.loads((Path(__file__).parent / "assets" / "topic_backdrops_r5.json").read_text(encoding="ascii"))
+    art = Image.open(BytesIO(base64.b64decode(assets[key]))).convert("RGB")
+    image = Image.new("RGB", (1280, 720), "#162e2d")
+    image.paste(art.crop((1110, 270, 1825, 845)).resize((640, 515)), (640, 100))
+    draw = ImageDraw.Draw(image)
+    font_path = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+    draw.text((54, 65), f"인생의 후반전  ·  제{item['episode']}화",
+              font=ImageFont.truetype(font_path, 32, index=1), fill="#E6D7B1")
+    draw.rectangle((54, 154, 200, 160), fill="#F6C55E")
+    for i, line in enumerate(lines):
+        size = 98 if i == 0 else 92
+        font = ImageFont.truetype(font_path, size, index=1)
+        while draw.textlength(line, font=font) > 570:
+            size -= 2
+            font = ImageFont.truetype(font_path, size, index=1)
+        draw.text((48, 194 + 130 * i), line, font=font, fill="#FFD15F" if i == 2 else "#FFF9E8")
+    out = BytesIO()
+    image.save(out, format="JPEG", quality=92, optimize=True)
+    return base64.b64encode(out.getvalue()).decode("ascii")
+
+
 async def render(root, item):
     sections = split_script(item["script"])
+    cover = create_cover(item, section_plan(*sections[0])[0]) if item["episode"] >= 4 else None
     rate = RATE
     durations, wavs, captions, summaries = await narration(root, sections, rate)
     if sum(durations) + .7 * (len(sections) - 1) < 1800:
@@ -406,6 +434,8 @@ async def render(root, item):
     video = final.read_bytes()
     meta = {"episode": item["episode"], "revision": item["revision"], "script_sha256": item["script_sha256"], "duration_seconds": seconds,
             "sha256": hashlib.sha256(video).hexdigest(), "chapters": "\n".join(chapters), "voice": VOICE, "decode_check": "pass"}
+    if cover:
+        meta["cover_b64"] = cover
     print(f"Validated full MP4: {seconds}s, {len(video)} bytes. Uploading privately.", flush=True)
     result = request(Request(BASE+"/internal/longform/prepare", data=json.dumps(meta, ensure_ascii=False).encode()+b"\n"+video,
                              headers={"Authorization": "Bearer "+token(), "Content-Type": "application/octet-stream"}, method="POST"), 180)

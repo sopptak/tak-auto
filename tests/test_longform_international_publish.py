@@ -33,14 +33,18 @@ class ForeignPublicationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.validate({**self.item, "language": code})
 
-    def test_replacement_channels_require_verified_video_and_first_three_episodes(self):
+    def test_replacement_channels_require_verified_video_and_approved_parent(self):
         for code, cid in (("ar", "UCaDeAruzw2eTw2y6o40N8aQ"), ("th", "UCd1qWbwDSGvOVpw5YDXsJrA")):
             self.assertEqual(p.target(code), cid)
             self.assertIn(code, p.PUBLISH_READY_LANGUAGES)
             item = {**self.item, "language": code, "duration": 795, "voice": p.LANGS[code][0]}
             p.validate(item)
-            with self.assertRaises(ValueError):
-                p.validate({**item, "episode": 4})
+            p.validate({**item, "episode": 4})
+            parent = dict(episode=4, revision=1, status="published", published_url=p.VIDEO_PREFIX+"abcdefghijk")
+            self.assertFalse(p.approved_parent([parent], 4, 1))
+            parent.update(publish_state="published", publish_channel_id=p.CHANNELS["ko"][1])
+            self.assertTrue(p.approved_parent([parent], 4, 1))
+            self.assertFalse(p.approved_parent([parent], 4, 2))
             with self.assertRaises(ValueError):
                 p.validate({**self.item, "language": code})
         for code in ("pt", "ta"):

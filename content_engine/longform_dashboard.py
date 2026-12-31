@@ -71,7 +71,6 @@ def collect_public_metrics(rows, token_provider, get=_get_public):
         vid = verified_id(row.get("published_url"))
         if row.get("status") == "published" and row["language"] in CHANNELS and vid:
             ids[vid] = CHANNELS[row["language"]][1]
-    ids = dict(list(ids.items())[:50])
     channel_ids = {v[1] for v in CHANNELS.values()}
     token = token_provider()
     result = {"channels": {}, "videos": {}, "at": datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")}
@@ -85,8 +84,10 @@ def collect_public_metrics(rows, token_provider, get=_get_public):
             "subscribers": None if stats.get("hiddenSubscriberCount") else normalize_count(stats.get("subscriberCount")),
             "views": normalize_count(stats.get("viewCount")),
         }
-    if ids:
-        response = get("videos", {"part":"snippet,status,statistics", "id":",".join(ids)}, token)
+    ordered_ids = list(ids)
+    for start in range(0, len(ordered_ids), 50):
+        batch = ordered_ids[start:start+50]
+        response = get("videos", {"part":"snippet,status,statistics", "id":",".join(batch)}, token)
         for item in response.get("items", []):
             vid = item.get("id")
             if (vid not in ids or (item.get("snippet") or {}).get("channelId") != ids[vid]
