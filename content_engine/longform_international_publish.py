@@ -37,6 +37,8 @@ LABELS = {
     "published": "게시 완료",
 }
 DESCRIPTION = {
+    "ar": "النصف الثاني من الحياة - حكمة الحياة. سرد هادئ وأفكار عملية للحياة اليومية. الأمثلة خيالية.",
+    "th": "ครึ่งหลังของชีวิต - ปัญญาในการดำเนินชีวิต การเล่าเรื่องอย่างสงบและแนวคิดที่นำไปใช้ได้จริงในชีวิตประจำวัน ตัวอย่างเป็นเรื่องสมมติ.",
     "ja": "人生の後半戦 - 生きる知恵。日々の暮らしに役立つ、静かな朗読。事例は架空のものです。",
     "en": "The Second Half of Life - Timeless Wisdom. A calm narration with practical ideas for everyday life. Examples are fictional.",
     "es": "La Segunda Mitad de la Vida - Sabiduría para Vivir. Una narración tranquila con ideas prácticas para la vida diaria. Los ejemplos son ficticios.",
@@ -50,6 +52,8 @@ DESCRIPTION = {
     "ta": 'வாழ்க்கையின் இரண்டாம் பாதி - வாழ்வின் ஞானம். அன்றாட வாழ்க்கைக்கான அமைதியான உரையும் நடைமுறை சிந்தனைகளும். எடுத்துக்காட்டுகள் கற்பனையானவை.',
 }
 TAGS = {
+    "ar": ["حكمة الحياة", "دروس الحياة", "النصف الثاني من الحياة"],
+    "th": ["ปัญญาชีวิต", "บทเรียนชีวิต", "ครึ่งหลังของชีวิต"],
     "ja": ["人生の知恵", "人生の後半戦", "朗読"],
     "en": ["timeless wisdom", "life lessons", "second half of life"],
     "es": ["sabiduría de vida", "lecciones de vida", "bienestar"],

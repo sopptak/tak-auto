@@ -26,6 +26,8 @@ LANGS = {
     "vi": ('vi-VN-NamMinhNeural', 600, 900, 14680064),
     "fr": ('fr-FR-HenriNeural', 600, 900, 14680064),
     "ta": ('ta-IN-ValluvarNeural', 600, 900, 14680064),
+    "ar": ("ar-SA-HamedNeural", 600, 900, 14 * 1024 * 1024),
+    "th": ("th-TH-NiwatNeural", 600, 900, 14 * 1024 * 1024),
 }
 
 

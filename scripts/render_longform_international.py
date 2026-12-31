@@ -34,6 +34,8 @@ LANGS = {
     "vi": ('vi-VN-NamMinhNeural', 600, 900, 14680064),
     "fr": ('fr-FR-HenriNeural', 600, 900, 14680064),
     "ta": ('ta-IN-ValluvarNeural', 600, 900, 14680064),
+    "ar": ("ar-SA-HamedNeural", 600, 900, 14 * 1024 * 1024),
+    "th": ("th-TH-NiwatNeural", 600, 900, 14 * 1024 * 1024),
 }
 
 
@@ -102,12 +104,18 @@ def split_failed_chunk(text):
         return None
     lower, upper = len(text) // 3, len(text) * 2 // 3
     candidates = [
-        m.end() for m in re.finditer(r"[.!?。！？।]\s*", text)
+        m.end() for m in re.finditer(r"[.!?。！？।؟]\s*", text)
         if lower <= m.end() <= upper
     ]
     if not candidates:
         candidates = [m.start() for m in re.finditer(r"\s+", text)
                       if lower <= m.start() <= upper]
+    if not candidates and layout.LANGUAGE == "th":
+        offset = 0
+        for piece in layout.tokens(text):
+            offset += len(piece)
+            if lower <= offset <= upper:
+                candidates.append(offset)
     if not candidates:
         return None
     cut = min(candidates, key=lambda p: abs(p - len(text) / 2))
@@ -162,6 +170,24 @@ async def speech_parts(text, path, rate, depth=0):
         return pieces
 
 
+def localized_chunks(text, limit=1300):
+    if layout.LANGUAGE != "th":
+        return common.chunks(text, limit)
+    parts, current = [], ""
+    for piece in layout.tokens(text):
+        if len(piece) > limit:
+            raise ValueError("Thai token exceeds speech limit")
+        if current and len(current)+len(piece)>limit:
+            parts.append(current.strip())
+            current = ""
+        current += piece
+    if current.strip():
+        parts.append(current.strip())
+    if re.sub(r"\s+", "", "".join(parts)) != re.sub(r"\s+", "", text):
+        raise ValueError("Thai speech chunk coverage")
+    return parts
+
+
 async def localized_narration(root, sections, rate):
     """Use exact returned word timings for each recovered part, not estimates."""
     import wave
@@ -171,7 +197,7 @@ async def localized_narration(root, sections, rate):
         _, paragraphs = common.section_plan(title, body)
         for j, (summary, prose) in enumerate(paragraphs):
             paragraph_start = offset
-            for k, chunk in enumerate(common.chunks(prose)):
+            for k, chunk in enumerate(localized_chunks(prose)):
                 base = root / f"part-{i}-{j}-{k}.mp3"
                 for spoken, mp3, boundaries in await speech_parts(chunk, base, rate):
                     wav = mp3.with_suffix(".wav")
@@ -203,7 +229,7 @@ async def make_narration(root, sections, language):
     if language == "hi":
         from longform_hindi_offline import narrate
         return narrate(root, sections)
-    narrate = localized_narration if language in {"zh_TW","id","pt","de","bn","vi","fr","ta"} else common.narration
+    narrate = localized_narration if language in {"zh_TW","id","pt","de","bn","vi","fr","ta","ar","th"} else common.narration
     short=maximum <= 900
     rate=-5 if short else -12
     for attempt in range(3):
