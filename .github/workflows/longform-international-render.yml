@@ -12,8 +12,7 @@ permissions:
 
 concurrency:
   group: tak-auto-private-longform-international
-  # Only this explicit recovery request supersedes the stalled episode 3 install.
-  cancel-in-progress: ${{ github.event.head_commit.message == 'Recover stalled Arabic episode 3 renderer installation' }}
+  cancel-in-progress: false
 
 jobs:
   plan:
