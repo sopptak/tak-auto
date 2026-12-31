@@ -25,10 +25,26 @@ class LongformDashboardTests(unittest.TestCase):
         page = dash.render([], 0)
         self.assertEqual(len(dash.CHANNELS), 12)
         self.assertEqual(len(set(v[1] for v in dash.CHANNELS.values())), 12)
-        for code in ("id", "pt", "de", "bn", "vi", "fr", "ta"):
+        for code in ("id", "de", "bn", "vi", "fr"):
             self.assertIn("/connections/oauth/youtube-longform-" + code, page)
             self.assertIn(code, dash.PRODUCTION_CHANNELS)
+        for code, cid in (("ar", "UCaDeAruzw2eTw2y6o40N8aQ"), ("th", "UCd1qWbwDSGvOVpw5YDXsJrA")):
+            self.assertIn("/connections/oauth/youtube-longform-" + code, page)
+            self.assertEqual(dash.CHANNELS[code][1], cid)
+            self.assertNotIn(code, dash.PRODUCTION_CHANNELS)
+        for code in ("pt", "ta"):
+            self.assertNotIn(code, dash.CHANNELS)
+            self.assertNotIn("/connections/oauth/youtube-longform-" + code, page)
         self.assertIn("한국어 승인 대기", page)
+
+    def test_initial_completion_gate_includes_replacement_languages(self):
+        rows = [row(code, episode=ep) for code in dash.PRODUCTION_CHANNELS for ep in range(1, 4)]
+        page = dash.render(rows, 0)
+        self.assertIn("10/12 게시", page)
+        self.assertIn("대체 언어 채널 연결 및 제작 검증", page)
+        self.assertNotIn("다음 회차 한국어 제작", page)
+        rows.extend(row(code, episode=ep) for code in ("ar", "th") for ep in range(1, 4))
+        self.assertIn("다음 회차 한국어 제작", dash.render(rows, 0))
 
     def test_pending_never_claims_published(self):
         result=dash.render([row("ko","pending",episode=2,size=10,title="<script>alert(1)</script>")],10)

@@ -17,15 +17,16 @@ CHANNELS = {
     "es": ("스페인어", "UCKAnxgk5D3nW3pJI1XeANGA", "@secondhalf-wisdom-es", "12~14분"),
     "hi": ("힌디어", "UCYqAPLt-qWiHjvm9v1fsFQw", "@secondhalf-wisdom-hi", "12~14분"),
     "id": ("인도네시아어", "UCGr0ixdbZ2LaGi-sf0HQm3w", "@secondhalf-wisdom-id", "12~14분 목표"),
-    "pt": ("포르투갈어", "UCjJfYBElHVtcIpCPTzn0iYw", "@secondhalf-wisdom-pt", "12~14분 목표"),
+    "ar": ("아랍어", "UCaDeAruzw2eTw2y6o40N8aQ", "@secondhalf-wisdom-ar", "12~14분 목표"),
     "de": ("독일어", "UCKXsfiXr2sodXBbKLZFshWQ", "@secondhalf-wisdom-de", "12~14분 목표"),
     "bn": ("벵골어", "UCv5X41RxNCayVJeks-7Tkmg", "@secondhalf-wisdom-bn", "12~14분 목표"),
     "vi": ("베트남어", "UCMVC3SezOjyv0x5xEvoALOg", "@secondhalf-wisdom-vi", "12~14분 목표"),
     "fr": ("프랑스어", "UCBn5VFgT7HmK97QQtIjAgjw", "@secondhalf-wisdom-fr", "12~14분 목표"),
-    "ta": ("타밀어", "UCMgL2hzTPyPXbafEYSXvLdg", "@secondhalf-wisdom-ta", "12~14분 목표"),
+    "th": ("태국어", "UCd1qWbwDSGvOVpw5YDXsJrA", "@secondhalf-wisdom-th", "12~14분 목표"),
 }
 # New channels can be individually authorized before their render pipeline is enabled.
-PRODUCTION_CHANNELS = tuple(CHANNELS)
+PRODUCTION_CHANNELS = tuple(code for code in CHANNELS if code not in {"ar", "th"})
+# Retired pt/ta records remain in private storage, but are never selected for production.
 VIDEO_PREFIX = "https://www.youtube.com/watch?v="
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 LIMIT = TOTAL_LIMIT
@@ -135,10 +136,16 @@ def render(rows, total_bytes, metrics=None, metrics_error=False, *, connections=
     korean = next((r for r in active if r["episode"]==latest and r["language"]=="ko"), None)
     approved = bool(korean and korean["status"] in ("approved","published"))
     remaining = max(0, LIMIT - total_bytes)
+    initial_complete = all(any(r["episode"] == ep and r["language"] == code for r in published)
+                           for ep in range(1, 4) for code in CHANNELS)
     if not korean or not approved:
         next_step = "한국어 검수 승인 대기"
-    elif set(PRODUCTION_CHANNELS).issubset({r["language"] for r in published if r["episode"] == latest}):
+    elif set(CHANNELS).issubset({r["language"] for r in published if r["episode"] == latest}) and (latest < 3 or initial_complete):
         next_step = "다음 회차 한국어 제작"
+    elif (latest >= 3 and not initial_complete and
+          set(PRODUCTION_CHANNELS).issubset({r["language"] for r in published if r["episode"] == latest})
+          and any(code not in PRODUCTION_CHANNELS for code in CHANNELS)):
+        next_step = "대체 언어 채널 연결 및 제작 검증"
     elif any(r["language"] != "ko" and r["episode"] == latest and r["status"] == "review_ready" for r in active):
         next_step = "외국어 채널 연결 및 자동 게시"
     elif remaining < BATCH_BUDGET:

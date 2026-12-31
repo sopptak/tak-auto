@@ -38,7 +38,7 @@ jobs:
           if not match:
               raise SystemExit("Invalid international render request format")
           languages = match.group(1).split("-")
-          permitted = {"ja", "hi", "en", "es", "id", "pt", "de", "bn", "vi", "fr", "ta"}
+          permitted = {"ja", "hi", "en", "es", "id", "de", "bn", "vi", "fr"}
           if len(languages) != len(set(languages)) or not set(languages) <= permitted:
               raise SystemExit("Unsupported or duplicate language in render request")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

@@ -26,12 +26,22 @@ class ForeignPublicationTests(unittest.TestCase):
         self.build = Mock(return_value=self.client)
 
     def test_new_authorization_targets_require_valid_video(self):
-        for code in ("id", "pt", "de", "bn", "vi", "fr", "ta"):
+        for code in ("id", "de", "bn", "vi", "fr"):
             self.assertEqual(p.target(code), p.CHANNELS[code][1])
             self.assertIn(code, p.PUBLISH_READY_LANGUAGES)
             p.validate({**self.item, "language": code, "duration": 795, "voice": p.LANGS[code][0]})
             with self.assertRaises(ValueError):
                 p.validate({**self.item, "language": code})
+
+    def test_replacement_connection_but_publish_blocked(self):
+        for code, cid in (("ar", "UCaDeAruzw2eTw2y6o40N8aQ"), ("th", "UCd1qWbwDSGvOVpw5YDXsJrA")):
+            self.assertEqual(p.target(code), cid)
+            self.assertNotIn(code, p.PUBLISH_READY_LANGUAGES)
+            with self.assertRaises(ValueError):
+                p.validate({**self.item, "language": code})
+        for code in ("pt", "ta"):
+            with self.assertRaises(ValueError):
+                p.target(code)
 
     def test_exact_parent_publication(self):
         record = dict(episode=2, revision=1, status="published", published_url=p.VIDEO_PREFIX+"abcdefghijk")
