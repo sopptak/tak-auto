@@ -2482,12 +2482,15 @@ def _page(
             '</details>'
         ) if check_prompt else ""
         prompt_html = (
-            f'<button type="button" class="prepare-import" data-copy="prompt-{index}" data-import-title="{escape(str(item.get("keyword", ""))[:200], quote=True)}">요청문 복사하고 Perplexity 열기</button>'
+            f'<div class="prompt-actions" data-import-title="{escape(str(item.get("keyword", ""))[:200], quote=True)}">'
+            f'<button type="button" class="prepare-import" data-copy="prompt-{index}">요청문만 복사</button>'
+            '<button type="button" class="open-perplexity">복사하고 Perplexity 열기</button>'
+            '<p class="meta prompt-status" role="status"></p></div>'
             '<details><summary>요청문 보기 · 직접 복사</summary>'
             f'<pre id="prompt-{index}">{escape(prompt)}</pre>'
-            '<p class="meta">열린 Perplexity 탭에 요청문을 붙여 넣으세요. 공식 기사 원문과 날짜를 확인한 다음, '
+            '<p class="meta">Perplexity에 요청문을 붙여 넣으세요. 공식 기사 원문과 날짜를 확인한 다음, '
             '이 탭 아래의 원고 칸에 답변 전체를 붙여 넣으면 됩니다.</p>'
-            '<a href="https://www.perplexity.ai/" target="_blank" rel="noopener noreferrer">Perplexity 다시 열기</a></details>'
+            '<a href="https://www.perplexity.ai/" target="_blank" rel="noopener noreferrer">Perplexity 열기</a></details>'
         ) if prompt else ""
         cards.append(f"""
 <article class="trend" data-candidate-index="{index}">
@@ -2852,7 +2855,11 @@ body.has-dashboard main{{max-width:1240px}}
 .free-mode #scout-trends .grid{{display:block}}
 .step-picker select{{width:100%;min-height:44px;padding:6px;font-size:16px}}
 .step-actions{{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}}
-.free-mode .prepare-import{{width:100%;min-height:44px}}
+.prompt-actions{{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}}
+.prompt-actions button{{flex:1 1 200px;min-height:44px}}
+.prompt-actions .open-perplexity{{background:white;color:#12613e;border:1px solid #16794b}}
+.prompt-status{{flex-basis:100%;margin:0;color:#12613e}}
+.prompt-status:empty{{display:none}}
 .paste-label{{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}}
 #paste-answer{{background:white;color:var(--accent);border:1px solid var(--line);min-height:44px}}
 #perplexity-draft-form textarea{{box-sizing:border-box;border:1px solid #9caac0;border-radius:10px;padding:12px;resize:vertical}}
@@ -2860,7 +2867,7 @@ body.has-dashboard main{{max-width:1240px}}
 .draft-help ol{{margin:8px 0;padding-inline-start:22px}}
 .draft-help li + li{{margin-top:4px}}
 summary{{cursor:pointer}}
-.prepare-import{{margin:8px 0;background:#16794b}}
+.prepare-import{{background:#16794b}}
 #free-import h2,.preview h2{{margin-top:0}}
 #perplexity-draft-form{{display:grid;gap:12px}}
 #perplexity-draft-form p{{margin:0}}
@@ -2912,7 +2919,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" form="perplexity-draft-form" name="include_shorts" value="yes"{import_shorts_checked}>쇼츠 대본도 함께 만들기</label>
 </details></section>
 <details class="toolbar draft-help free-only" id="draft-help"><summary>블로그 원고 사용법</summary>
-<ol><li><b>소재 찾기</b>에서 주제를 고르고 <b>요청문 복사하고 Perplexity 열기</b>를 누릅니다.</li>
+<ol><li><b>소재 찾기</b>에서 주제를 고르고 <b>요청문만 복사</b>를 누릅니다. 새 탭도 열려면 <b>복사하고 Perplexity 열기</b>를 선택하세요.</li>
 <li>Perplexity에 요청문을 붙여넣고 답변 전체를 복사합니다.</li>
 <li><a href="#free-import">탁자동에 답변을 붙여넣고</a> <b>원고 저장</b>을 누릅니다. 게시 전 원문을 확인하고 제목과 본문을 각각 복사하세요.</li></ol>
 </details>
@@ -3083,9 +3090,14 @@ document.addEventListener("click", async (event) => {{
     }}
     return;
   }}
-  const button = event.target.closest("button.prepare-import");
-  if (!button) return;
-  importForm.elements.namedItem("candidate_title").value = button.dataset.importTitle;
+  const action = event.target.closest(".prompt-actions button");
+  if (!action) return;
+  const actions = action.closest(".prompt-actions");
+  const button = actions.querySelector(".prepare-import");
+  const title = actions.dataset.importTitle;
+  const openPerplexity = action.classList.contains("open-perplexity");
+  const status = actions.querySelector(".prompt-status");
+  importForm.elements.namedItem("candidate_title").value = title;
   const sourceSettings = document.getElementById("free-import-source");
   if (sourceSettings) {{
     importForm.elements.namedItem("title").value = "";
@@ -3094,19 +3106,24 @@ document.addEventListener("click", async (event) => {{
   }}
   const prompt = document.getElementById(button.dataset.copy);
   const copied = copyText(updateFreePrompt(button) || "");
-  window.open("https://www.perplexity.ai/", "_blank", "noopener,noreferrer");
-  document.getElementById("free-import-status").textContent = "선택한 주제: " + button.dataset.importTitle
-    + " · Perplexity 답변 전체를 아래 칸에 붙여 넣으세요.";
-  if (await copied) {{
+  if (openPerplexity) {{
+    window.open("https://www.perplexity.ai/", "_blank", "noopener,noreferrer");
+  }}
+  importStatus.textContent = "선택한 주제: " + title + " · 답변 전체를 아래 칸에 붙여 넣으세요.";
+  if (!await copied) {{
+    status.textContent = "자동 복사가 제한되어 아래 요청문을 직접 복사해 주세요.";
+    prompt.closest("details").open = true;
+    prompt.scrollIntoView();
+    return;
+  }}
+  status.textContent = "요청문을 복사했습니다.";
+  if (openPerplexity) {{
     if (blogSteps.length) {{
       window.location.hash = "free-import";
       revealLinkedSection();
     }} else {{
       document.getElementById("free-import").scrollIntoView();
     }}
-  }} else if (prompt) {{
-    prompt.closest("details").open = true;
-    prompt.scrollIntoView();
   }}
 }});
 const restorePreview = document.getElementById("restore-preview-backup");
