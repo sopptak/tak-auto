@@ -377,14 +377,17 @@ def photo(key):
     from io import BytesIO
     from PIL import Image
     # Fixed Pexels sources, never a remote address provided by a script.
-    ids = {"reading": 21915395, "walking": 26529703, "garden": 7728123}
-    number = ids[key]
-    url = f"https://images.pexels.com/photos/{number}/pexels-photo-{number}.jpeg?auto=compress&cs=tinysrgb&w=1000"
-    with build_opener(NoRedirect()).open(Request(url), timeout=30) as response:
-        raw = response.read(8*1024*1024 + 1)
-    if len(raw) > 8*1024*1024:
+    photos = {"reading": (21915395, "cmrcn"), "walking": (26529703, "bayram-yalcin-86843184"),
+              "garden": (7728123, "greta-hoffman")}
+    number, author = photos[key]
+    url = f"https://images.pexels.com/photos/{number}/pexels-photo-{number}.jpeg?cs=srgb&dl=pexels-{author}-{number}.jpg&fm=jpg"
+    print(f"Loading Pexels photo {number}", flush=True)
+    with build_opener(NoRedirect()).open(Request(url), timeout=40) as response:
+        raw = response.read(24*1024*1024 + 1)
+    if len(raw) > 24*1024*1024:
         raise ValueError("Photo exceeds size limit")
     with Image.open(BytesIO(raw)) as image:
+        image.thumbnail((1500, 1500))
         return image.convert("RGB")
 
 
@@ -504,6 +507,7 @@ def main():
         print("No pending episode."); return
     if item.get("status") != "render_pending" or hashlib.sha256(item["script"].encode()).hexdigest() != item["script_sha256"]:
         raise ValueError("Unexpected pending response")
+    print("Private review source verified", flush=True)
     with tempfile.TemporaryDirectory(prefix="private-longform-") as temp:
         asyncio.run(render(Path(temp), item))
 
