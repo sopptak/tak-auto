@@ -352,6 +352,7 @@ async def narration(root, sections, rate, *, timed_opening=False):
                     # Fit the four approved beats, including the pause between blocks.
                     target = (6, 9, 8, 7)[j] - .35
                     factor = seconds / target
+                    print(f"Opening beat {j+1}: {seconds:.2f}s, target {target:.2f}s", flush=True)
                     if not .65 <= factor <= 1.5:
                         raise ValueError("Opening pacing outside natural range")
                     fitted = wav.with_suffix(".fit.wav")
@@ -374,19 +375,12 @@ async def narration(root, sections, rate, *, timed_opening=False):
 
 
 def photo(key):
-    from io import BytesIO
     from PIL import Image
-    # Fixed Pexels sources, never a remote address provided by a script.
-    photos = {"reading": (21915395, "cmrcn"), "walking": (26529703, "bayram-yalcin-86843184"),
-              "garden": (7728123, "greta-hoffman")}
-    number, author = photos[key]
-    url = f"https://images.pexels.com/photos/{number}/pexels-photo-{number}.jpeg?cs=srgb&dl=pexels-{author}-{number}.jpg&fm=jpg"
-    print(f"Loading Pexels photo {number}", flush=True)
-    with build_opener(NoRedirect()).open(Request(url), timeout=40) as response:
-        raw = response.read(24*1024*1024 + 1)
-    if len(raw) > 24*1024*1024:
-        raise ValueError("Photo exceeds size limit")
-    with Image.open(BytesIO(raw)) as image:
+    # Licensed Pexels photos, saved from the official download pages.
+    photos = {"reading": "pexels-cmrcn-21915395.jpg",
+              "walking": "pexels-bayram-yalcin-86843184-26529703.jpg",
+              "garden": "pexels-greta-hoffman-7728123.jpg"}
+    with Image.open(Path(__file__).parent / "assets" / photos[key]) as image:
         image.thumbnail((1500, 1500))
         return image.convert("RGB")
 
