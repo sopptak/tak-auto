@@ -10,6 +10,10 @@ FIELDS = {"title": 200, "benchmark": 12000, "script": 60000, "description": 8000
 STATUSES = {"pending": "검수 대기", "revision": "수정 요청", "approved": "검수 승인", "published": "게시 완료"}
 
 
+def valid_duration(episode, seconds):
+    return type(seconds) is int and (1800 <= seconds <= 3600 or episode >= 5 and 600 <= seconds <= 900)
+
+
 def _url(value):
     if not value:
         return ""
@@ -35,8 +39,8 @@ def register(records, raw):
     except (TypeError, ValueError):
         raise ValueError("date는 YYYY-MM-DD 형식이어야 합니다.") from None
     duration = p.get("duration_seconds", 0)
-    if type(duration) is not int or duration != 0 and not 1800 <= duration <= 3600:
-        raise ValueError("완성 영상 길이는 30~60분이며 미완성은 0초로 입력하세요.")
+    if type(duration) is not int or duration != 0 and not valid_duration(p["episode"], duration):
+        raise ValueError("완성 영상은 30~60분, 5화부터는 10~15분도 가능합니다. 미완성은 0초로 입력하세요.")
     item = {"episode": p["episode"], "date": day, "duration_seconds": duration}
     for key, limit in FIELDS.items():
         val = p.get(key, "")
@@ -45,6 +49,14 @@ def register(records, raw):
         item[key] = val.strip()
     if not item["title"] or not item["script"]:
         raise ValueError("제목과 원고가 필요합니다.")
+    if p.get("format") == "short" and item["episode"] >= 5:
+        item["format"] = "short"
+    if "cover_lines" in p:
+        lines = p["cover_lines"]
+        if not isinstance(lines, list) or len(lines) != 3 or not all(
+                isinstance(s, str) and 1 <= len(s.strip()) <= 14 for s in lines):
+            raise ValueError("썸네일 문구는 14자 이내로 세 줄을 입력하세요.")
+        item["cover_lines"] = [s.strip() for s in lines]
     for key in ("video_url", "thumbnail_url"):
         item[key] = _url(item[key])
     existing = next((r for r in records if r["episode"] == item["episode"]), None)
@@ -130,8 +142,8 @@ def page(records, csrf, error="", *, auto_mode=False, connected=False):
         if auto_mode and r["status"] != "published" and not r.get("publish_state"):
             btn = "공개 게시 시작" if r["status"] == "approved" else "검수 승인 및 공개 게시"
             if r["episode"] >= 4:
-                btn = "한국어 승인 · 12개 채널 자동 게시"
-                publication_note = ("한국어 공개 확인 후 같은 회차의 외국어 11편을 차례로 제작·게시합니다."
+                btn = "한국어 완성본 승인 · 공개 게시"
+                publication_note = ("이 회차의 한국어 영상을 공개합니다. 힌디어는 한국어 공개 확인 후 제작합니다."
                                     if r.get("video_url") else "한국어 완성본 제작 중입니다.")
                 if r.get("video_url"):
                     publication_note += f'<video controls preload="metadata" style="width:100%;max-width:860px" poster="{escape(r["thumbnail_url"])}" src="{escape(r["video_url"])}"></video>'
@@ -145,7 +157,7 @@ def page(records, csrf, error="", *, auto_mode=False, connected=False):
         if r["status"] == "published" and r.get("video_released_at") and not r.get("video_url"):
             publication_note += '<p class="publication-note">공개 게시 확인 후 검수용 MP4를 정리했습니다. 게시 링크에서 시청할 수 있습니다.</p>'
         cards.append(f'''<article><header><small>제 {r['episode']}화 · {escape(r['date'])} · 수정본 {r['revision']}</small><span class="badge">{escape(status_label)}</span></header><h2>{escape(r['title'])}</h2><p>{r['duration_seconds']//60}분 {r['duration_seconds']%60}초 · 한국어</p><div class="buttons">{_link(r['video_url'], '영상 검수')}{_link(r['thumbnail_url'], '썸네일 확인')}{_link(r.get('published_url',''), '게시 링크') if r['status'] == 'published' else ''}</div>{publication_note}{detail}{actions}<details><summary>검수 이력 (한국시간)</summary><ul class="history">{history or '<li>아직 없습니다.</li>'}</ul></details></article>''')
-    intro = "한국어 완성본을 검토하고 한 번 승인하세요. 한국어 공개를 확인한 뒤 같은 회차의 외국어 11편을 차례로 제작하고 게시합니다." if auto_mode else "제작 결과 확인 → 검수 승인 또는 수정 요청 → 직접 게시. 이 화면에서는 유튜브로 전송하지 않습니다."
+    intro = "한국어 완성본을 검토한 후 승인하세요. 한국어 공개가 확인되면 힌디어 제작 대상이 됩니다." if auto_mode else "제작 결과 확인 → 검수 승인 또는 수정 요청 → 직접 게시. 이 화면에서는 유튜브로 전송하지 않습니다."
     example = json.dumps(dict(episode=1,date="2026-12-26",title="",duration_seconds=0,video_url="",thumbnail_url="",benchmark="",script="",description="",keywords="",chapters="",pinned_comment="",qa=""), ensure_ascii=False, indent=2)
     return f'''<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>롱폼 검수 · 탁자동</title><style>
     *{{box-sizing:border-box}}body{{margin:0;background:#f2f5f9;color:#203044;font:16px system-ui,sans-serif}}main{{max-width:1040px;margin:auto;padding:20px}}nav{{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}}nav a{{color:#3157c8;text-decoration:none;font-weight:700}}h1{{margin:0;font-size:28px}}h2{{margin:8px 0}}.stats{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0}}.stats div,article,.panel{{background:white;border:1px solid #dbe2ec;border-radius:12px;padding:18px}}.stats strong{{display:block;font-size:28px}}small,.missing{{color:#52647a}}article{{margin:14px 0}}article header{{display:flex;justify-content:space-between;gap:10px;align-items:center}}.badge{{background:#e5edf9;color:#294b9c;border-radius:30px;padding:6px 12px;font-weight:700}}label{{display:grid;gap:6px;margin-top:12px}}textarea,input{{width:100%;font:inherit;border:1px solid #a9b5c4;border-radius:8px;padding:10px}}.buttons{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}}button,.btn{{background:#3157c8;color:white;padding:11px 16px;border:0;border-radius:8px;font:inherit;font-weight:700;text-decoration:none;cursor:pointer}}button.secondary{{background:white;color:#3157c8;border:1px solid #3157c8}}details{{border-top:1px solid #e0e7ee;padding:12px 0}}summary{{cursor:pointer;font-weight:700}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.65}}.publication-note{{background:#f1f6ff;color:#294b9c;padding:12px 14px;border-radius:8px;line-height:1.5}}.history{{list-style:none;padding:0;margin:10px 0}}.history-item{{display:flex;gap:12px;padding:9px 0;border-bottom:1px solid #e0e7ee;align-items:baseline;flex-wrap:wrap}}.history-item time{{font-variant-numeric:tabular-nums;color:#52647a;white-space:nowrap;min-width:145px}}.history-item span{{flex:1;min-width:180px;overflow-wrap:anywhere}}.alert{{color:#a91f24;background:#fff1f2;padding:14px;border-radius:8px}}@media(max-width:560px){{main{{padding:12px}}.stats{{grid-template-columns:1fr 1fr}}article,.panel{{padding:12px}}}}

@@ -335,7 +335,7 @@ def merge_pcm(files, output, pause):
     return count / SAMPLE_RATE
 
 
-async def narration(root, sections, rate):
+async def narration(root, sections, rate, *, timed_opening=False):
     durations, chapter_wavs, chapter_cues, chapter_summaries = [], [], [], []
     for i, (title, body) in enumerate(sections):
         parts, cues, summaries, offset = [], [], [], 0.0
@@ -348,6 +348,18 @@ async def narration(root, sections, rate):
                 ffmpeg("-i", mp3, "-ac", "1", "-ar", SAMPLE_RATE, "-c:a", "pcm_s16le", wav)
                 with wave.open(str(wav),"rb") as wf:
                     seconds = wf.getnframes()/wf.getframerate()
+                if timed_opening and i == 0 and j < 4:
+                    # Fit the four approved beats, including the pause between blocks.
+                    target = (6, 9, 8, 7)[j] - .35
+                    factor = seconds / target
+                    if not .65 <= factor <= 1.5:
+                        raise ValueError("Opening pacing outside natural range")
+                    fitted = wav.with_suffix(".fit.wav")
+                    ffmpeg("-i", wav, "-af", f"atempo={factor:.6f},apad,atrim=duration={target}",
+                           "-ar", SAMPLE_RATE, "-ac", "1", fitted)
+                    fitted.replace(wav)
+                    boundaries = [{**b, "offset": round(b["offset"] / factor)} for b in boundaries]
+                    seconds = target
                 cues.extend((a+offset,b+offset,lines) for a,b,lines in layout.caption_rows(chunk,boundaries,seconds))
                 offset += seconds + .35
                 mp3.unlink(); parts.append(wav)
@@ -361,16 +373,35 @@ async def narration(root, sections, rate):
     return durations, chapter_wavs, chapter_cues, chapter_summaries
 
 
-def create_cover(item, key):
+def photo(key):
+    from io import BytesIO
+    from PIL import Image
+    # Fixed Pexels sources, never a remote address provided by a script.
+    ids = {"reading": 21915395, "walking": 26529703, "garden": 7728123}
+    number = ids[key]
+    url = f"https://images.pexels.com/photos/{number}/pexels-photo-{number}.jpeg?auto=compress&cs=tinysrgb&w=1000"
+    with build_opener(NoRedirect()).open(Request(url), timeout=30) as response:
+        raw = response.read(8*1024*1024 + 1)
+    if len(raw) > 8*1024*1024:
+        raise ValueError("Photo exceeds size limit")
+    with Image.open(BytesIO(raw)) as image:
+        return image.convert("RGB")
+
+
+def create_cover(item, key, picture=None):
     from io import BytesIO
     from PIL import Image, ImageDraw, ImageFont
     lines = item.get("cover_lines") or [item["title"]]
     if len(lines) != 3 or any(not isinstance(line, str) or not 1 <= len(line) <= 14 for line in lines):
         raise ValueError("Three short cover lines required")
-    assets = json.loads((Path(__file__).parent / "assets" / "topic_backdrops_r5.json").read_text(encoding="ascii"))
-    art = Image.open(BytesIO(base64.b64decode(assets[key]))).convert("RGB")
     image = Image.new("RGB", (1280, 720), "#162e2d")
-    image.paste(art.crop((1110, 270, 1825, 845)).resize((640, 515)), (640, 100))
+    if picture is not None:
+        from PIL import ImageOps
+        image.paste(ImageOps.fit(picture, (640, 720), centering=(.5, .4)), (640, 0))
+    else:
+        assets = json.loads((Path(__file__).parent / "assets" / "topic_backdrops_r5.json").read_text(encoding="ascii"))
+        art = Image.open(BytesIO(base64.b64decode(assets[key]))).convert("RGB")
+        image.paste(art.crop((1110, 270, 1825, 845)).resize((640, 515)), (640, 100))
     draw = ImageDraw.Draw(image)
     font_path = "C:/Windows/Fonts/NotoSansKR-VF.ttf" if os.name=="nt" else "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
     def cover_font(size):
@@ -387,7 +418,8 @@ def create_cover(item, key):
         while draw.textlength(line, font=font) > 570:
             size -= 2
             font = cover_font(size)
-        draw.text((48, 178 + 138 * i), line, font=font, fill="#FFD15F" if i == 2 else "#FFF9E8")
+        highlight = i > 0 if picture is not None else i == 2
+        draw.text((48, 178 + 138 * i), line, font=font, fill="#FFD15F" if highlight else "#FFF9E8")
     out = BytesIO()
     image.save(out, format="JPEG", quality=92, optimize=True)
     return base64.b64encode(out.getvalue()).decode("ascii")
@@ -395,15 +427,27 @@ def create_cover(item, key):
 
 async def render(root, item):
     sections = split_script(item["script"])
-    cover = create_cover(item, section_plan(*sections[0])[0]) if item["episode"] >= 4 else None
+    keys = [section_plan(*section)[0] for section in sections]
+    short = item["episode"] >= 5 and item.get("format") == "short"
+    pictures = {key: photo(key) for key in set(keys)} if short else {}
+    cover = create_cover(item, keys[0], pictures.get(keys[0])) if item["episode"] >= 4 else None
+    minimum, maximum = (600, 900) if short else (1800, 3600)
     rate = RATE
-    durations, wavs, captions, summaries = await narration(root, sections, rate)
-    if sum(durations) + .7 * (len(sections) - 1) < 1800:
-        rate = "-22%"
-        print("Adjusting narration rate for requested minimum duration", flush=True)
-        durations, wavs, captions, summaries = await narration(root, sections, rate)
-    total = sum(durations) + .7 * (len(sections) - 1)
-    if not 1800 <= total <= 3600:
+    for attempt in range(3):
+        durations, wavs, captions, summaries = await narration(root, sections, rate, timed_opening=short)
+        total = sum(durations) + .7 * (len(sections) - 1)
+        print(f"Measured narration: {total:.1f}s at {rate}", flush=True)
+        if not short and total < minimum and attempt == 0:
+            rate = "-22%"
+            continue
+        if not short or 720 <= total <= 840:
+            break
+        adjusted = round((100 + int(rate[:-1])) * (total - 30) / 750 - 100)
+        adjusted = f"{max(-30, min(20, adjusted)):+d}%"
+        if adjusted == rate:
+            break
+        rate = adjusted
+    if not minimum <= total <= maximum or short and not 720 <= total <= 840:
         raise ValueError(f"Narration duration outside target: {total:.1f}s")
     # Retain normal quality; the owner authorized older-revision cleanup.
     # The server separately enforces per-video and total storage limits.
@@ -414,8 +458,13 @@ async def render(root, item):
     for i, duration in enumerate(durations):
         ass, mp4 = root / f"captions-{i}.ass", root / f"clip-{i}.mp4"
         bg = root / f"backdrop-{i}.jpg"
-        key, _ = section_plan(*sections[i])
-        layout.backdrop(bg,item,key)
+        if short:
+            from PIL import Image, ImageOps
+            panel = Image.new("RGB", (1920, 1080), "#0d1b1d")
+            panel.paste(ImageOps.fit(pictures[keys[i]], (720, 630)), (1130, 240))
+            panel.save(bg, quality=90)
+        else:
+            layout.backdrop(bg,item,keys[i])
         extra = .7 if i < len(sections) - 1 else 0
         layout.write_ass(ass,captions[i],layout.display_title(item),sections[i][0],item["episode"],duration+extra)
         ffmpeg("-loop", "1", "-framerate", str(fps), "-i", bg, "-vf", f"ass={ass}", "-t", f"{duration+extra:.6f}", "-c:v", "libx264", "-threads", "2", "-preset", "fast", "-tune", "stillimage", "-crf", "28", "-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate*8}k", "-g", str(fps*60), "-pix_fmt", "yuv420p", "-an", mp4)
@@ -429,7 +478,7 @@ async def render(root, item):
     probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(final)]))
     seconds = round(float(probe["format"]["duration"]))
     streams = probe["streams"]
-    if not (1800 <= seconds <= 3600 and len(streams) == 2 and any(s.get("width") == 1920 and s.get("height") == 1080 for s in streams) and any(s.get("codec_type") == "audio" for s in streams)):
+    if not (minimum <= seconds <= maximum and len(streams) == 2 and any(s.get("width") == 1920 and s.get("height") == 1080 for s in streams) and any(s.get("codec_type") == "audio" for s in streams)):
         raise ValueError("Invalid final media")
     if final.stat().st_size > budget:
         raise ValueError("Video exceeds private storage limit")

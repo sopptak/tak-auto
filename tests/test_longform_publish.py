@@ -31,17 +31,27 @@ class LongformPublicationTests(unittest.TestCase):
         rows = record()
         item = rows[0]
         item.update(episode=4, duration_seconds=0, video_url="", thumbnail_url="")
-        self.assertNotIn("한국어 승인 · 12개 채널 자동 게시", lf.page(rows, "token", auto_mode=True))
+        self.assertNotIn("한국어 완성본 승인 · 공개 게시", lf.page(rows, "token", auto_mode=True))
         with self.assertRaises(ValueError):
             pub.approve(rows, 4, 1, "")
         item.update(duration_seconds=2100, video_url=pub.PUBLIC_URL+"/longform-review/video/4/1",
                     thumbnail_url=pub.PUBLIC_URL+"/longform-review/thumbnail/4/1")
         page = lf.page(rows, "token", auto_mode=True)
-        self.assertEqual(page.count("한국어 승인 · 12개 채널 자동 게시"), 1)
+        self.assertEqual(page.count("한국어 완성본 승인 · 공개 게시"), 1)
         self.assertIn("<video controls", page)
         queued = pub.approve(rows, 4, 1, "")
         self.assertEqual(queued[0]["publish_state"], "queued")
-        self.assertNotIn("한국어 승인 · 12개 채널 자동 게시", lf.page(queued, "token", auto_mode=True))
+        self.assertNotIn("한국어 완성본 승인 · 공개 게시", lf.page(queued, "token", auto_mode=True))
+
+    def test_short_edition_requires_explicit_approval(self):
+        rows = record()
+        rows[0].update(episode=5, duration_seconds=780, video_url=pub.PUBLIC_URL+"/longform-review/video/5/1")
+        self.assertNotIn("publish_state", rows[0])
+        self.assertEqual(pub.approve(rows, 5, 1, "")[0]["publish_state"], "queued")
+        for seconds in (599, 901, 1799, 3601):
+            self.assertFalse(lf.valid_duration(5, seconds))
+        self.assertFalse(lf.valid_duration(4, 780))
+        self.assertTrue(lf.valid_duration(6, 2100))
 
     def test_existing_approved_not_automatically_queued(self):
         approved = lf.review(record(),1,1,"approved","")

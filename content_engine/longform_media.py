@@ -7,6 +7,7 @@ import re
 import jwt
 
 from .postgres_document_store import PostgresDocumentStore
+from .longform_review import valid_duration
 from .scheduled_news_upload import ISSUER, KEYS
 
 AUDIENCE = "tak-auto-longform-review"
@@ -43,7 +44,8 @@ def pending(records):
                                                    for r in records) for ep in range(1, item["episode"])):
                 continue
             return {"status": "render_pending", **{k: item[k] for k in ("episode", "revision", "title", "script")},
-                    "cover_lines": item.get("cover_lines", []), "script_sha256": script_hash(item["script"])}
+                    "cover_lines": item.get("cover_lines", []), "format": item.get("format", "long"),
+                    "script_sha256": script_hash(item["script"])}
     return {"status": "no_pending"}
 
 
@@ -55,7 +57,7 @@ def read_upload(stream, length):
         raise ValueError("Invalid upload metadata")
     m = json.loads(line)
     if (not isinstance(m, dict) or any(type(m.get(k)) is not int or m[k] < 1 for k in ("episode", "revision"))
-            or type(m.get("duration_seconds")) is not int or not 1800 <= m["duration_seconds"] <= 3600
+            or not valid_duration(m["episode"], m.get("duration_seconds"))
             or not all(isinstance(m.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", m[k]) for k in ("sha256", "script_sha256"))
             or not isinstance(m.get("chapters"), str) or len(m["chapters"]) > 8000
             or m.get("voice") != "ko-KR-InJoonNeural" or m.get("decode_check") != "pass"):

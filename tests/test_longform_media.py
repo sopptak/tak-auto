@@ -45,6 +45,11 @@ class LongformMediaTests(unittest.TestCase):
         Image.new("RGB", (1280, 720)).save(cover, "JPEG")
         meta["cover_b64"] = base64.b64encode(cover.getvalue()).decode()
         self.assertEqual(read(), (meta, video))
+        meta["duration_seconds"] = 780
+        with self.assertRaises(ValueError):
+            read()
+        meta["episode"] = 5
+        self.assertEqual(read(), (meta, video))
 
     def test_upload_integrity(self):
         video = b"\0\0\0\x20ftypfake-video"

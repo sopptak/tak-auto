@@ -97,7 +97,7 @@ def locked(item):
 
 
 def validate_record(item):
-    if (not 1800 <= item["duration_seconds"] <= 3600 or
+    if (not longform_review.valid_duration(item["episode"], item["duration_seconds"]) or
             item["video_url"] != f"{PUBLIC_URL}/longform-review/video/{item['episode']}/{item['revision']}" or
             not item.get("thumbnail_url")):
         raise ValueError("최신 검수 영상/썸네일/길이를 확인하세요.")
