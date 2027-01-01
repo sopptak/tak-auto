@@ -290,16 +290,20 @@ def fit(draw,value,size,width,serif=False,max_height=None):
     raise ValueError("Header does not fit")
 
 
-def backdrop(path,item,key,chapter,assets_path=None):
-    assets=json.loads((assets_path or (Path(__file__).parent/"assets"/"topic_backdrops_r5.json")).read_text(encoding="ascii"))
-    if key not in CAPTIONS[LANGUAGE] or key not in assets:
-        raise ValueError("Unknown licensed image")
-    art=Image.open(BytesIO(base64.b64decode(assets[key],validate=True))).convert("RGB")
+def backdrop(path,item,key,chapter,assets_path=None,*,panel=None):
+    if panel is None:
+        assets=json.loads((assets_path or (Path(__file__).parent/"assets"/"topic_backdrops_r5.json")).read_text(encoding="ascii"))
+        if key not in CAPTIONS[LANGUAGE] or key not in assets:
+            raise ValueError("Unknown licensed image")
+        art=Image.open(BytesIO(base64.b64decode(assets[key],validate=True))).convert("RGB")
+    else:
+        art = panel
     if art.size!=(1920,1080):
         raise ValueError("Unexpected backdrop dimensions")
     d=ImageDraw.Draw(art)
     # Remove the Korean description and prior logo without touching the artwork.
-    d.rectangle((1140,850,1825,915),fill="#171411")
+    if panel is None:
+        d.rectangle((1140,850,1825,915),fill="#171411")
     d.rectangle((91,957,175,1040),fill="#171411")
     logo=Image.open(BytesIO(base64.b64decode(item["logo_b64"],validate=True))).convert("RGB")
     logo=ImageOps.fit(logo,(72,72),Image.Resampling.LANCZOS)
@@ -310,8 +314,9 @@ def backdrop(path,item,key,chapter,assets_path=None):
     d.text((95,45),t,font=fit(d,t,52,1700),fill="#fff9eb")
     d.text((95,132),chapter,font=fit(d,chapter,72,1700,max_height=82),fill="#ffd261")
     d.rectangle((95,225,270,229),fill="#ffd261")
-    cap=CAPTIONS[LANGUAGE][key]
-    d.text((1485,866),cap,font=fit(d,cap,28,680),anchor="mt",fill="#e0c79c")
+    if panel is None:
+        cap=CAPTIONS[LANGUAGE][key]
+        d.text((1485,866),cap,font=fit(d,cap,28,680),anchor="mt",fill="#e0c79c")
     brand=BRAND[LANGUAGE].format(episode=int(item["episode"]))
     d.text((185,998),brand,font=fit(d,brand,30,1550),anchor="lm",fill="#e0c79c")
     art.save(path,quality=90)

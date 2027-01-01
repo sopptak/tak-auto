@@ -255,7 +255,10 @@ async def render(root,item,language):
     voice, minimum, maximum, cap=LANGS[language]
     sections=common.split_script(item["script"])
     plans=[common.section_plan(t,b) for t,b in sections]
-    if any(key not in layout.CAPTIONS[language] for key,_ in plans):
+    use_photos = language == "hi" and item["episode"] == 5
+    if use_photos:
+        pictures = {key: common.photo(key) for key, _ in plans}
+    elif any(key not in layout.CAPTIONS[language] for key,_ in plans):
         raise ValueError("Invalid licensed image plan")
     durations,wavs,captions,total=await make_narration(root,sections,language)
     # Mono speech, restrained static art and subtitle transitions. Preserve a
@@ -270,7 +273,9 @@ async def render(root,item,language):
         ass=root/f"captions-{i}.ass"
         bg=root/f"backdrop-{i}.jpg"
         out=root/f"clip-{i}.mp4"
-        layout.backdrop(bg,item,plans[i][0],sections[i][0])
+        key = plans[i][0]
+        panel = common.photo_panel(pictures[key]) if use_photos else None
+        layout.backdrop(bg, item, key, sections[i][0], panel=panel)
         layout.write_ass(ass,captions[i])
         extra=.7 if i<len(sections)-1 else 0
         common.ffmpeg("-loop","1","-framerate",str(fps),"-i",bg,"-vf",f"ass={ass}",

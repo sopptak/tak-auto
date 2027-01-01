@@ -385,6 +385,13 @@ def photo(key):
         return image.convert("RGB")
 
 
+def photo_panel(picture):
+    from PIL import Image, ImageOps
+    panel = Image.new("RGB", (1920, 1080), "#0d1b1d")
+    panel.paste(ImageOps.fit(picture, (720, 630)), (1130, 240))
+    return panel
+
+
 def create_cover(item, key, picture=None):
     from io import BytesIO
     from PIL import Image, ImageDraw, ImageFont
@@ -456,10 +463,7 @@ async def render(root, item):
         ass, mp4 = root / f"captions-{i}.ass", root / f"clip-{i}.mp4"
         bg = root / f"backdrop-{i}.jpg"
         if short:
-            from PIL import Image, ImageOps
-            panel = Image.new("RGB", (1920, 1080), "#0d1b1d")
-            panel.paste(ImageOps.fit(pictures[keys[i]], (720, 630)), (1130, 240))
-            panel.save(bg, quality=90)
+            photo_panel(pictures[keys[i]]).save(bg, quality=90)
         else:
             layout.backdrop(bg,item,keys[i])
         extra = .7 if i < len(sections) - 1 else 0
