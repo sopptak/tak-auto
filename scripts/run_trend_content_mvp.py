@@ -3109,21 +3109,19 @@ document.addEventListener("click", async (event) => {{
   if (openPerplexity) {{
     window.open("https://www.perplexity.ai/", "_blank", "noopener,noreferrer");
   }}
-  importStatus.textContent = "선택한 주제: " + title + " · 답변 전체를 아래 칸에 붙여 넣으세요.";
   if (!await copied) {{
     status.textContent = "자동 복사가 제한되어 아래 요청문을 직접 복사해 주세요.";
     prompt.closest("details").open = true;
     prompt.scrollIntoView();
     return;
   }}
-  status.textContent = "요청문을 복사했습니다.";
-  if (openPerplexity) {{
-    if (blogSteps.length) {{
-      window.location.hash = "free-import";
-      revealLinkedSection();
-    }} else {{
-      document.getElementById("free-import").scrollIntoView();
-    }}
+  status.textContent = "";
+  importStatus.textContent = "요청문을 복사했습니다. " + title + " · 답변 전체를 아래 칸에 붙여 넣으세요.";
+  if (blogSteps.length) {{
+    window.location.hash = "free-import";
+    revealLinkedSection();
+  }} else {{
+    document.getElementById("free-import").scrollIntoView();
   }}
 }});
 const restorePreview = document.getElementById("restore-preview-backup");
