@@ -372,17 +372,22 @@ def create_cover(item, key):
     image = Image.new("RGB", (1280, 720), "#162e2d")
     image.paste(art.crop((1110, 270, 1825, 845)).resize((640, 515)), (640, 100))
     draw = ImageDraw.Draw(image)
-    font_path = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+    font_path = "C:/Windows/Fonts/NotoSansKR-VF.ttf" if os.name=="nt" else "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+    def cover_font(size):
+        font = ImageFont.truetype(font_path, size, index=0 if os.name=="nt" else 1)
+        if os.name=="nt":
+            font.set_variation_by_name("Bold")
+        return font
     draw.text((54, 65), f"인생의 후반전  ·  제{item['episode']}화",
-              font=ImageFont.truetype(font_path, 32, index=1), fill="#E6D7B1")
+              font=cover_font(36), fill="#E6D7B1")
     draw.rectangle((54, 154, 200, 160), fill="#F6C55E")
     for i, line in enumerate(lines):
-        size = 98 if i == 0 else 92
-        font = ImageFont.truetype(font_path, size, index=1)
+        size = 114 if i == 0 else 108
+        font = cover_font(size)
         while draw.textlength(line, font=font) > 570:
             size -= 2
-            font = ImageFont.truetype(font_path, size, index=1)
-        draw.text((48, 194 + 130 * i), line, font=font, fill="#FFD15F" if i == 2 else "#FFF9E8")
+            font = cover_font(size)
+        draw.text((48, 178 + 138 * i), line, font=font, fill="#FFD15F" if i == 2 else "#FFF9E8")
     out = BytesIO()
     image.save(out, format="JPEG", quality=92, optimize=True)
     return base64.b64encode(out.getvalue()).decode("ascii")

@@ -9,7 +9,7 @@ import re
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 LANGUAGE = "en"
-WIDTH, LINES, BODY_SIZE = 970, 5, 55
+WIDTH, LINES, BODY_SIZE = 1000, 3, 72
 BRAND = {
     "ja": "人生の後半戦 - 生きる知恵 第{episode}話",
     "zh_TW": "人生下半場 - 生活智慧 第{episode}集",
@@ -328,12 +328,12 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Narration,{family},{BODY_SIZE},&H0061D2FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,4,95,840,0,1
+Style: Narration,{family},{BODY_SIZE},&H0058DEFF,&H00FFFFFF,&H000A0A0A,&H000A0A0A,-1,0,0,0,100,100,0,0,1,3,0,4,95,800,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     # Logical-order Arabic is shaped by libass/FriBidi. Keep the right edge of the left subtitle panel fixed.
-    positioning = r"{\an6\pos(1065,580)}" if LANGUAGE == "ar" else r"{\an4\pos(95,580)}"
+    positioning = r"{\an6\pos(1088,580)}" if LANGUAGE == "ar" else r"{\an4\pos(88,580)}"
     lines=[f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{positioning}{p}" for a,b,p in cues]
     path.write_text(header+"\n".join(lines)+"\n",encoding="utf-8")

@@ -5,17 +5,17 @@ import os
 from pathlib import Path
 import re
 
-CAPTION_SIZE = 57
-CAPTION_WIDTH = 975
-CAPTION_LINES = 5
-TITLE_SIZE = 52
-CHAPTER_SIZE = 72
+CAPTION_SIZE = 82
+CAPTION_WIDTH = 1030
+CAPTION_LINES = 3
+TITLE_SIZE = 58
+CHAPTER_SIZE = 78
 HEADER_WIDTH = 1700
 
 
 def caption_font():
     from PIL import ImageFont
-    p = "C:/Windows/Fonts/NotoSerifKR-VF.ttf" if os.name=="nt" else "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc"
+    p = "C:/Windows/Fonts/NotoSansKR-VF.ttf" if os.name=="nt" else "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
     font=ImageFont.truetype(p,CAPTION_SIZE,index=0 if os.name=="nt" else 1)
     if os.name=="nt":
         try: font.set_variation_by_name("Bold")
@@ -29,6 +29,8 @@ def wrap_words(units,font):
     for i,unit in enumerate(units):
         for j,word in enumerate(unit[2].split()):
             trial=(line+" "+word).strip()
+            if font.getlength(word) > CAPTION_WIDTH:
+                raise ValueError("Caption word exceeds the readable panel")
             if line and font.getlength(trial)>CAPTION_WIDTH:
                 line=word; lines+=1
                 output.append((i,j==0,r"\N",word))
@@ -99,7 +101,8 @@ def caption_rows(text,boundaries,duration):
         return max(0.0,min(duration-.01,left[1]+(right[1]-left[1])*(pos-left[0])/max(1,right[0]-left[0])))
     pages=[]; page=[]
     for unit in units:
-        if page and wrap_words(page+[unit],font)[0]>CAPTION_LINES:
+        if page and (wrap_words(page+[unit],font)[0]>CAPTION_LINES or
+                     page[-1][2].endswith(("?”", "!”", ".”", "?"))):
             pages.append(page);page=[unit]
         else: page.append(unit)
     if page: pages.append(page)
@@ -150,7 +153,7 @@ def header_size(value, maximum, minimum=40):
 
 
 def write_ass(path,cues,title,chapter,episode,duration):
-    header="""[Script Info]
+    header=f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
 PlayResY: 1080
@@ -159,7 +162,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Narration,Noto Serif CJK KR,57,&H0061D2FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,4,95,840,0,1
+Style: Narration,Noto Sans CJK KR,{CAPTION_SIZE},&H0058DEFF,&H00FFFFFF,&H000A0A0A,&H000A0A0A,-1,0,0,0,100,100,0,0,1,3,0,4,95,800,0,1
 Style: Title,Noto Sans CJK KR,52,&H00EBF9FF,&H00EBF9FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,7,95,95,0,1
 Style: Chapter,Noto Sans CJK KR,72,&H0061D2FF,&H0061D2FF,&H00131517,&H00131517,-1,0,0,0,100,100,0,0,1,1,0,7,95,95,0,1
 Style: Brand,Noto Sans CJK KR,30,&H00B1D5F3,&H00B1D5F3,&H00131517,&H00131517,0,0,0,0,100,100,0,0,1,1,0,4,183,95,0,1
@@ -172,12 +175,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     chapter_size=header_size(chapter,CHAPTER_SIZE)
     lines=[
         f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Title,,0,0,0,,{{\\an7\\pos(95,45)\\fs{title_size}}}{ass_safe(title)}",
-        f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Chapter,,0,0,0,,{{\\an7\\pos(95,132)\\fs{chapter_size}\\fad(300,0)}}{ass_safe(chapter)}",
+        f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Chapter,,0,0,0,,{{\\an7\\pos(95,129)\\fs{chapter_size}}}{ass_safe(chapter)}",
         f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Chapter,,0,0,0,,{{\\an7\\pos(95,225)\\bord0\\shad0\\p1\\fad(300,0)}}m 0 0 l 175 0 175 4 0 4{{\\p0}}",
         f"Dialogue: 1,0:00:00.00,{ass_time(duration)},Brand,,0,0,0,,{{\\an4\\pos(185,998)}}인생의 후반전 - 삶의 지혜 제{episode}화",
     ]
     for a,b,phrase in cues:
-        lines.append(f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{{\\an4\\pos(95,580)}}{phrase}")
+        if phrase.count(r"\N") >= CAPTION_LINES:
+            raise ValueError("Too many subtitle lines")
+        lines.append(f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Narration,,0,0,0,,{{\\an4\\pos(88,580)}}{phrase}")
     path.write_text(header+"\n".join(lines)+"\n",encoding="utf-8")
 
 

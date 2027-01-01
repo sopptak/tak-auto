@@ -68,6 +68,22 @@ class LongformMediaTests(unittest.TestCase):
             self.assertFalse(m.authorize("Bearer test"))
         self.assertFalse(m.authorize("Basic test"))
 
+    def test_large_caption_pages_keep_narration_and_timing(self):
+        import re
+        from scripts import longform_layout_r5 as layout
+        text = "여보, 점심은 뭐 먹을까? " + "오늘은 내가 먼저 정하고 준비하고 설거지까지 할게요. " * 5
+        boundaries = [{"text": word.group(), "offset": word.start() * 1800000}
+                      for word in re.finditer(r"\S+", text)]
+        font = Mock()
+        font.getlength.side_effect = lambda s: len(s) * layout.CAPTION_SIZE
+        with patch.object(layout, "caption_font", return_value=font):
+            cues = layout.caption_rows(text, boundaries, len(text) * .18)
+        self.assertGreater(len(cues), 1)
+        self.assertTrue(all(b > a and p.count(r"\N") < 3 for a, b, p in cues))
+        self.assertTrue(all(a[1] == b[0] for a, b in zip(cues, cues[1:])))
+        visible = "".join(re.sub(r"\{[^}]*\}", "", p).replace(r"\N", " ") for _, _, p in cues)
+        self.assertEqual("".join(visible.split()), "".join(text.split()))
+
     def test_renderer_preserves_chapters_and_blocks(self):
         self.assertEqual(renderer.split_script("# Title\n\n## A\nFirst.\n\n## B\nSecond."), [("A", "First."), ("B", "Second.")])
         self.assertTrue(all(len(c) <= 1300 for c in renderer.chunks("a" * 4000)))
