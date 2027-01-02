@@ -31,7 +31,7 @@ class PerplexityMaterialSearchTests(unittest.TestCase):
         original = article("법원 경매 낙찰가율 81% 발표", "https://www.yna.co.kr/article/AKR1")
         rows = [
             article("경제지표 대시보드 | 현황", "https://index.example/dashboard"),
-            article("일반 경제 전망 칼럼", "https://report.example/weekly", published="2026-12-15"),
+            article("금리 전망 칼럼", "https://report.example/weekly", published="2026-12-15"),
             article("집계 범위가 불명확한 페이지", "https://ko.wikipedia.org/wiki/경매"),
             article("내일 자료", "https://report.example/future", published="2026-12-22"),
             article("옛날 관련 기사", "https://report.example/archive/a", published="2026-12-11"),
@@ -40,7 +40,7 @@ class PerplexityMaterialSearchTests(unittest.TestCase):
         with patch("tak_scout.perplexity_material_search.search_once", return_value=rows) as search:
             selected = find_material("test-only", TODAY, lambda url: url, batch=0)
         self.assertEqual([row["keyword"] for row in selected],
-                         [primary["title"], original["title"], "일반 경제 전망 칼럼"])
+                         [primary["title"], original["title"], "금리 전망 칼럼"])
         self.assertEqual(selected[0]["source_name"], "molit.go.kr")
         self.assertEqual(selected[0]["published_at"], "2026-12-21")
         self.assertEqual(search.call_count, 1)
@@ -52,10 +52,10 @@ class PerplexityMaterialSearchTests(unittest.TestCase):
         duplicate_url = article("경매 지표 기사", "https://yna.co.kr/article/AKR1?utm_medium=partner")
         duplicate_headline = article(title + "…", "https://news.example/article/29")
         primary = [
-            article(f"보도자료에서 밝힌 제도 변경 {name}", f"https://molit.go.kr/release?id={index}")
+            article(f"부동산 보도자료에서 밝힌 제도 변경 {name}", f"https://molit.go.kr/release?id={index}")
             for index, name in enumerate(("거래 신고", "대출 서류", "청약 일정"), 1)
         ]
-        other = article("반도체 수출 새 통계", "https://example.org/news/77", published="2026-12-20")
+        other = article("전세 새 통계", "https://example.org/news/77", published="2026-12-20")
         with patch("tak_scout.perplexity_material_search.search_once",
                    return_value=[duplicate_url, duplicate_headline, *primary, other]):
             selected = find_material("test-only", TODAY, lambda url: url, batch=1, baseline=baseline)

@@ -148,7 +148,7 @@ class TrendDiscoveryTests(unittest.TestCase):
             "source_urls": ["https://example.com/source"],
         }
         html = _page({"trends": []}, [preview])
-        self.assertIn("블로그 원고 복사", html)
+        self.assertIn("본문만 복사(해시태그 포함)", html)
         self.assertIn("쇼츠 대본 복사", html)
         self.assertIn("Threads 글 복사", html)
         self.assertIn("navigator.clipboard.writeText", html)
@@ -312,7 +312,7 @@ class TrendDiscoveryTests(unittest.TestCase):
                     self.assertEqual(draft["threads"], [])
                     self.assertFalse(any("Threads" in warning or "Facebook" in warning for warning in draft["quality_report"]["warnings"]))
                     self.assertEqual(draft["status"], "preview_only_not_approved")
-                    self.assertIn("블로그 원고 복사", html)
+                    self.assertIn("본문만 복사(해시태그 포함)", html)
                     self.assertIn("쇼츠 대본 복사", html)
                 finally:
                     server.shutdown()

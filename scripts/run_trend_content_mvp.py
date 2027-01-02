@@ -31,7 +31,8 @@ if str(ROOT) not in sys.path:
 from blog_importer.models import utc_now
 from content_engine import web_login
 from content_engine.generator import generate_content_bundle
-from tak_scout.collector import collect_all, dedupe_candidates, load_sources
+from tak_scout.blog_material import blog_feeds, blog_relevance
+from tak_scout.collector import collect_all, dedupe_candidates
 from tak_scout.trend_scoring import rank_trend_candidates
 from content_engine.media_assets import MAX_COVER_BYTES, MediaAssetError, MediaAssetStore, is_public_https_origin
 from content_engine.news_digest_shorts import NewsDigestPlanError, build_news_digest_storyboard
@@ -569,34 +570,23 @@ def _loopback_request_host(host: str) -> bool:
         return False
 
 
+_FEW_BLOG_MATERIALS = "조건에 맞는 무료 소재가 적습니다. Perplexity 소재를 이용하세요."
+
+
 def _select_diverse_scout_candidates(candidates: list, limit: int = 10) -> list:
-    """Keep category coverage and favor publisher links over news aggregators."""
-    ranked = [item for item, _ in rank_trend_candidates(candidates)]
-    selected = []
-    categories = list(dict.fromkeys(item.category for item in ranked))
-    aggregator_hosts = {"news.google.com", "news.ycombinator.com"}
-    for category in categories:
-        options = [item for item in ranked if item.category == category]
-        original = next(
-            (item for item in options if urlparse(item.source_url).hostname not in aggregator_hosts),
-            None,
-        )
-        selected.append(original or options[0])
-        if len(selected) == limit:
-            return selected
-    selected_ids = {item.scout_id for item in selected}
-    for item in ranked:
-        if item.scout_id not in selected_ids:
-            selected.append(item)
-            selected_ids.add(item.scout_id)
-            if len(selected) == limit:
-                return selected
-    return selected
+    """Rank eligible topics before the limit, retaining the existing score for ties."""
+    eligible = [item for item in candidates if blog_relevance(item.title, item.summary)]
+    ranked = [item for item, _ in rank_trend_candidates(eligible)]
+    ranked.sort(key=lambda item: (
+        blog_relevance(item.title, item.summary),
+        urlparse(item.source_url).hostname not in {"news.google.com", "news.ycombinator.com"},
+    ), reverse=True)
+    return ranked[:limit]
 
 
 def _refresh_scout_trends(previous: dict, *, now: datetime | None = None) -> dict:
     current = now or datetime.now(timezone.utc)
-    sources = load_sources(ROOT / "data" / "scout_sources.json")
+    sources = blog_feeds()
     collected, results = collect_all(sources, timeout=12)
     recent = []
     for candidate in dedupe_candidates(collected):
@@ -609,7 +599,7 @@ def _refresh_scout_trends(previous: dict, *, now: datetime | None = None) -> dic
         except (TypeError, ValueError, OverflowError):
             continue
     selected = [candidate.to_dict() for candidate in _select_diverse_scout_candidates(recent)]
-    if not selected:
+    if not recent:
         raise ValueError("최근 7일의 탁스카우트 후보가 없습니다. RSS 출처 상태를 확인하세요.")
     pack = {"generated_at": current.isoformat(), "candidates": selected}
     report = _scout_trends(json.dumps(pack, ensure_ascii=False), previous)
@@ -639,6 +629,8 @@ def _scout_trends(raw: str, previous: dict) -> dict:
         title, summary = title.strip()[:200], summary.strip()[:1200]
         if not title or len(summary) < 12:
             continue
+        if not blog_relevance(title, summary):
+            continue
         category = _scout_category_label(row.get("category"))
         seen.add(url)
         items.append({
@@ -647,10 +639,7 @@ def _scout_trends(raw: str, previous: dict) -> dict:
             "source_name": str(row.get("source_name") or "수집 피드")[:100],
             "published_at": str(row.get("published_at") or "")[:64],
         })
-        if len(items) == 20:
-            break
-    if not items:
-        raise ValueError("원문 URL과 요약이 있는 탁스카우트 후보가 없습니다.")
+    items.sort(key=lambda item: blog_relevance(item["keyword"], item["summary"]), reverse=True)
     kept = [item for item in previous.get("trends", []) if item.get("origin") != "tak-scout"]
     generated_at = pack.get("generated_at")
     return {
@@ -686,6 +675,7 @@ def _free_article_baseline(report: dict) -> list[dict]:
         {"keyword": row["keyword"], "source_urls": urls, "published_at": row.get("published_at", "")}
         for row in report.get("trends", [])
         if row.get("origin") == "tak-scout" and isinstance(row.get("keyword"), str)
+        and blog_relevance(row["keyword"], str(row.get("summary") or ""))
         and (urls := _safe_http_urls(row.get("source_urls", [])))
     ]
 
@@ -726,7 +716,7 @@ def _daily_news_summary_rows(report: dict, limit: int = 10) -> list[dict[str, st
         url = sources[0] if sources else ""
         title = str(item.get("keyword") or "").strip()[:200]
         summary = " ".join(str(item.get("summary") or "").split())[:500]
-        if not url or url in seen_urls or not title or len(summary) < 12:
+        if not url or url in seen_urls or len(summary) < 12 or not blog_relevance(title, summary):
             continue
         published = str(item.get("published_at") or "")
         rows.append({
@@ -858,34 +848,85 @@ def _has_reviewed_draft(preview: dict) -> bool:
                 or preview.get("blog_finalization"))
 
 
+_BLOG_HEADING = re.compile(r"^(?:\[본문\]|블로그\s*(?:원고|글|포스트))\s*[:：]?$")
+_SHORTS_HEADING = re.compile(r"^\[?(?:60\s*초\s*)?쇼츠\s*(?:대본|스크립트)\]?\s*[:：]?$")
+_TITLE_LINE = re.compile(r"^(?:\[제목\]\s*[:：]?|제목\s*[:：])\s*(.*)$")
+_MARKDOWN_PREFIX = re.compile(r"^[ \t]*(?:#{1,6}|[-*+])[ \t]+")
+
+
+def _plain_blog_text(text: str) -> str:
+    """Keep hashtag lines, numbered sections and decorative rules intact."""
+    text = text.replace("**", "").replace("__", "")
+    lines = []
+    for line in text.splitlines():
+        line = _MARKDOWN_PREFIX.sub("", line).rstrip()
+        if re.fullmatch(r"\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-*\s*", line):
+            continue
+        if line.strip().startswith("|") and line.endswith("|"):
+            line = " · ".join(cell.strip() for cell in line.strip().strip("|").split("|"))
+        lines.append(line)
+    return re.sub(r"\n{4,}", "\n\n\n", "\n".join(lines)).strip()
+
+
 def _split_pasted_draft(text: str, include_shorts: bool = True) -> tuple[str, str]:
-    """Split a copied Perplexity answer, requiring Shorts only when requested."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    heading = re.compile(
-        r"^[ \t]{0,3}(?:#{1,6}[ \t]*)?(?:\*\*[ \t]*)?"
-        r"(?P<section>블로그[ \t]*(?:원고|글|포스트)|(?:60[ \t]*초[ \t]*)?쇼츠[ \t]*(?:대본|스크립트))"
-        r"[ \t]*[:：]?(?:[ \t]*\*\*)?[ \t]*[:：]?[ \t]*$", re.MULTILINE | re.IGNORECASE,
-    )
-    matches = list(heading.finditer(text))
-    if not matches or not matches[0].group("section").startswith("블로그"):
-        raise ValueError("답변에 '블로그 원고' 제목을 넣으세요.")
-    if include_shorts and (len(matches) != 2 or "쇼츠" not in matches[1].group("section")):
+    """Accept plain-text answers and older Markdown section labels."""
+    lines = text.splitlines()
+    headings = [_plain_blog_text(line) for line in lines]
+    if [line for line in headings if line] == ["부적합 소재"]:
+        raise ValueError("부적합 소재입니다. 경매·부동산·대출 관련 소재를 선택하세요.")
+    starts = [i for i, line in enumerate(headings) if _BLOG_HEADING.fullmatch(line)]
+    shorts = [i for i, line in enumerate(headings) if _SHORTS_HEADING.fullmatch(line)]
+    if len(starts) > 1 or len(shorts) > 1 or (starts and shorts and shorts[0] < starts[0]):
+        raise ValueError("본문과 쇼츠 대본은 각각 한 번만 순서대로 넣으세요.")
+    if include_shorts and not shorts:
         raise ValueError("쇼츠도 만들기로 선택했습니다. 답변에 '60초 쇼츠 대본'을 추가하세요.")
-    if len(matches) > 2:
-        raise ValueError("답변에는 블로그 원고 제목을 한 번만 넣으세요.")
-    if len(matches) == 2 and "쇼츠" not in matches[1].group("section"):
-        raise ValueError("답변에는 블로그 원고 제목을 한 번만 넣으세요.")
-    blog_end = matches[1].start() if len(matches) == 2 else len(text)
-    blog = text[matches[0].end():blog_end].strip()
-    shorts = text[matches[1].end():].strip() if include_shorts and len(matches) == 2 else ""
-    return blog, shorts
+    end = shorts[0] if shorts else len(lines)
+    start = starts[0] if starts else end
+    title = next((i for i, line in enumerate(headings[:start]) if _TITLE_LINE.match(line)), None)
+    if title is None and not starts:
+        raise ValueError("답변에 [제목]과 [본문]을 넣으세요.")
+    blog_start = title if title is not None else start + 1
+    blog = "\n".join(lines[blog_start:end]).strip()
+    script = "\n".join(lines[end + 1:]).strip() if include_shorts else ""
+    return blog, script
+
+
+def _clean_blog(body: str, title: str = "") -> tuple[str, str]:
+    """Separate a labelled title before stripping Markdown from the article."""
+    raw = body.strip()
+    text = _plain_blog_text(raw)
+    lines = text.splitlines()
+    explicit = _plain_blog_text(title)
+    if title_match := _TITLE_LINE.match(explicit):
+        explicit = title_match.group(1).strip()
+    match = _TITLE_LINE.match(lines[0]) if lines else None
+    if match:
+        lines.pop(0)
+        extracted = match.group(1).strip()
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        if not extracted and lines and not _BLOG_HEADING.fullmatch(lines[0]):
+            extracted = lines.pop(0).strip()
+        explicit = explicit or extracted
+    elif lines and re.match(r"^[ \t]*#[ \t]+", raw) and not _BLOG_HEADING.fullmatch(lines[0]):
+        heading = lines.pop(0).strip()
+        explicit = explicit or heading
+    text = "\n".join(lines).strip()
+    first, _, rest = text.partition("\n")
+    if _BLOG_HEADING.fullmatch(first):
+        text = rest.strip()
+    first, _, rest = text.partition("\n")
+    if first and (first == explicit or _TITLE_LINE.match(first)):
+        text = rest.strip()
+    return explicit, text
 
 
 def _blog_copy_preview(body: str, target_id: str, author_url: str = "") -> str:
     """Hide the optional author footer while retaining the rest of the draft verbatim."""
+    body = _plain_blog_text(body)
     footer = re.search(
         r"(?m)^[ \t]*(?:내 블로그|블로그 링크)[ \t]*[:：][ \t]*(https?://\S+)[ \t]*"
-        r"(?=\s*(?:해시태그[ \t]*[:：][^\n]*)?\s*\Z)", body,
+        r"(?=\s*(?:해시태그[ \t]*[:：][^\n]*|#[^\n]+)?\s*\Z)", body,
     )
     if footer:
         author_url = _safe_http_url(footer.group(1)) or author_url
@@ -893,11 +934,11 @@ def _blog_copy_preview(body: str, target_id: str, author_url: str = "") -> str:
         body = body.strip()
     if not author_url:
         return f'<pre id="{target_id}">{escape(body)}</pre>'
-    before, separator, tags = body.rpartition("\n\n해시태그:")
-    if not separator:
-        before, tags = body, ""
+    tag_line = re.search(r"\n+(?:해시태그[ \t]*[:：][ \t]*)?(?:#[^\s#]+[ \t]*)+\Z", body)
+    before = body[:tag_line.start()] if tag_line else body
+    tags = tag_line.group(0) if tag_line else ""
     link = f'<span data-blog-link hidden>\n\n내 블로그: {escape(author_url)}</span>'
-    return f'<pre id="{target_id}">{escape(before)}{link}{escape(separator + tags)}</pre>'
+    return f'<pre id="{target_id}">{escape(before)}{link}{escape(tags)}</pre>'
 
 
 def _blog_copy_choice(target_id: str) -> str:
@@ -906,11 +947,14 @@ def _blog_copy_choice(target_id: str) -> str:
 
 
 def _append_blog_footer(body: str, blog_url: str, keyword: str) -> str:
-    """Add the configured blog link and a small topic hashtag set to the blog draft."""
+    """Keep supplied tags on the last line and use title keywords for legacy drafts."""
     footer_line = re.compile(r"^(?:[-*]\s+)?(?:\*\*\s*)?(?P<label>내 블로그|블로그 링크|해시태그|hashtags?)\s*(?:\*\*)?\s*[:：]\s*(?P<value>.*)$", re.IGNORECASE)
     body_lines = []
     suggested_tags = []
     for line in body.splitlines():
+        if re.fullmatch(r"(?:#[가-힣A-Za-z0-9_]+[ \t]*)+", line.strip()):
+            suggested_tags.extend(re.findall(r"#([가-힣A-Za-z0-9_]{1,40})\b", line))
+            continue
         match = footer_line.match(line.strip())
         if match is None:
             body_lines.append(line)
@@ -918,11 +962,13 @@ def _append_blog_footer(body: str, blog_url: str, keyword: str) -> str:
             suggested_tags.extend(re.findall(r"#([가-힣A-Za-z0-9_]{1,40})\b", match["value"]))
     keyword_tags = (word[:40] for word in re.findall(r"[가-힣A-Za-z0-9]+", keyword)
                     if word not in {"그리고", "대한민국", "오늘의", "관련한"})
-    tags = list(dict.fromkeys([*suggested_tags, *keyword_tags]))[:5] or ["트렌드"]
+    tags = list(dict.fromkeys(suggested_tags))[:10]
+    if not tags:
+        tags = list(dict.fromkeys(keyword_tags))[:5] or ["트렌드"]
     parts = ["\n".join(body_lines).strip()]
     if blog_url:
         parts.append(f"내 블로그: {blog_url}")
-    parts.append("해시태그: " + " ".join(f"#{tag}" for tag in tags))
+    parts.append(" ".join(f"#{tag}" for tag in tags))
     return "\n\n".join(parts)
 
 
@@ -938,10 +984,7 @@ def _saved_blog_url(previews: list[dict]) -> str:
     return (_safe_http_url(legacy.get("blog_url")) or "") if isinstance(legacy, dict) else ""
 
 
-def _title_from_pasted_blog(body: str) -> str:
-    first_line = body.partition("\n")[0].strip()
-    match = re.fullmatch(r"(?:#{1,6}\s+|(?:\*\*)?제목\s*[:：]\s*)(.+)", first_line)
-    return match.group(1).strip().strip("*").strip() if match else ""
+
 
 
 _OFFICIAL_SOURCE_LABEL = r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:확인한[ \t]*)?공식[ \t]*원문[ \t]*URL[ \t]*(?:\*\*)?[:：]"
@@ -958,11 +1001,14 @@ def _without_pasted_source(body: str) -> str:
         if re.match(_OFFICIAL_SOURCE_LABEL, line, re.IGNORECASE):
             after_label = True
             continue
-        if after_label and (not line.strip() or _SOURCE_LINK_LINE.fullmatch(line.strip())):
+        if _SOURCE_LINK_LINE.fullmatch(line.strip()) or (after_label and not line.strip()):
             continue
         after_label = False
-        lines.append(line)
-    return "\n".join(lines).strip()
+        if not re.match(r"^\s*(?:내 블로그|블로그 링크)\s*[:：]", line):
+            line = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", line)
+            line = re.sub(r"https?://[^\s<>]+", "", line)
+        lines.append(line.rstrip())
+    return _plain_blog_text("\n".join(lines))
 
 
 def _official_source_url_from_answer(text: str) -> str | None:
@@ -986,27 +1032,56 @@ def _official_source_url_from_answer(text: str) -> str | None:
     return safe
 
 
+_SHORTS_REQUEST = "[60초 쇼츠 대본]\n6개 장면마다 시간, 화면, 자막, 내레이션을 적어 주세요."
+_BLOG_SCOPE = (
+    "부동산, 법원경매, 공매, 경락대출, 주택담보대출, 전세, 금리, 코픽스, DSR, "
+    "세금(취득세·양도세·종부세), 청약, 재개발·재건축, 아파트·빌라 시장 통계와 직접 관련된 뉴스만 다루세요. "
+    "연예, 드라마, 스포츠, 해외 가십, 일반 IT 기기 등 무관한 소재는 다른 설명 없이 부적합 소재라고만 답하세요."
+)
+
+
 def _free_perplexity_prompt(item: dict, include_shorts: bool = False, blog_url: str = "") -> str:
-    """Give the reader a grounded prompt for the free Perplexity website."""
+    """Prepare a plain-text request for the free Perplexity website."""
     sources = _safe_http_urls(item.get("source_urls", []))
     source = next((url for url in sources if url.startswith("https://")), "")
-    if not source or not str(item.get("keyword", "")).strip():
+    title = str(item.get("keyword") or "").strip()[:200]
+    if not source or not title:
         return ""
-    title = str(item["keyword"]).strip()[:200]
     prompt = (
-        "다음 뉴스 후보를 조사해 한국어 블로그 원고를 작성해 주세요.\n"
+        "네이버 블로그 탁 지점장의 경매노트(경락대출전문)에 올릴 한국어 원고를 작성하세요.\n"
         f"후보 제목: {title}\n후보 링크: {source}\n\n"
-        "후보 제목과 링크는 조사 단서일 뿐입니다. 공식 원문을 찾아 발표 날짜와 핵심 사실을 확인하고, "
-        "확인되지 않은 내용은 쓰지 마세요. 계획을 완료된 사실처럼 표현하지 마세요. "
-        "공식 원문을 확인할 수 없으면 원고 대신 그 이유를 알려 주세요.\n\n"
-        "출력 형식은 아래 제목을 그대로 사용해 주세요. 제목 앞뒤에 굵게 표시(**)해도 됩니다.\n"
-        "## 블로그 원고\n제목과 소제목 3개, 본문 700자 이상. 원문 URL은 원고에 넣지 마세요.\n"
-        f"블로그 링크: {blog_url or '[내 블로그 주소]'}\n"
-        "해시태그: 주제와 관련한 해시태그 5개 이상\n"
-        "쇼츠 섹션은 요청받은 경우에만 작성하세요. 추측과 출처 없는 통계는 제외해 주세요."
+        f"{_BLOG_SCOPE}\n"
+        "후보 제목과 링크는 조사 단서일 뿐입니다. 법원·한국은행·통계청·주요 언론의 공식 원문을 찾아 "
+        "발표일과 기준일, 수치, 단위, 비교 기간을 확인하세요. 전망과 확정 사실을 구분하고 "
+        "확인되지 않은 수치나 추측은 쓰지 마세요. 공식 원문을 확인할 수 없으면 이유만 답하세요.\n"
+        "일반 텍스트로만 답하세요. 마크다운, 별표, 샵 제목, 마크다운 표, 링크, 각주를 쓰지 마세요. "
+        "샵은 마지막 줄의 해시태그에만 사용하세요. 원문 URL은 원고에 넣지 마세요.\n"
+        "본문은 공백 제외 1,100~1,500자입니다. 괄호 속 설명은 실제 내용으로 바꾸세요.\n\n"
+        "[제목] (검색 핵심어를 자연스럽게 담은 제목 한 줄)\n"
+        "[본문]\n"
+        "안녕하세요. 탁지점장의 경매노트입니다.\n"
+        "(도입부 2~3문장)\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "01. (소제목)\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "(확인한 사실을 짧은 문단으로 나누고 2~3문장마다 줄바꿈)\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "02. (소제목)\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "(핵심 수치는 ▪ 기호로 한 줄씩 정리)\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "03. (경매·대출 투자자 시사점)\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "(실전 체크포인트 3가지)\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "탁지점장의 한줄 정리 & 경락대출 상담 안내\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "(1~2문장 요약)\n"
+        "경락잔금대출 문자상담 010-4120-6391\n"
+        "(맨 마지막 줄에 관련 해시태그 8~10개를 띄어쓰기로 구분하고 라벨은 생략)"
     )
     if include_shorts:
-        prompt += "\n## 60초 쇼츠 대본\n6개 장면마다 시간, 화면, 자막, 내레이션을 적어 주세요."
+        prompt += "\n\n" + _SHORTS_REQUEST
     return prompt
 
 
@@ -1020,6 +1095,7 @@ def _candidate_check_prompt(item: dict) -> str:
     return (
         "이 뉴스 후보가 한국어 블로그 주제로 적합한지 먼저 검증해 주세요. 원고는 쓰지 마세요.\n"
         f"후보 제목: {title}\n후보 링크: {source}\n\n"
+        f"{_BLOG_SCOPE}\n"
         "공식 언론사 또는 발표 기관의 원문을 찾아 발행 날짜, 확인된 핵심 사실 3개, "
         "한국 독자가 궁금해할 점 2개를 짧게 정리해 주세요. "
         "원문을 찾지 못했거나 사실이 불확실하면 그 이유를 명확히 적고 추천하지 마세요. "
@@ -2358,12 +2434,15 @@ def _page(
         if search_trial.get("rows"):
             search_trial = {**search_trial, "rows": [
                 row for row in search_trial["rows"] if is_article_link(row["source_urls"][0])
-            ]}
+                and blog_relevance(row["keyword"], row.get("summary") or "")
+            ], "baseline": _free_article_baseline(report)}
         paid_candidates = latest_search.get("rows") or search_trial.get("rows", [])
         if latest_search.get("rows"):
-            paid_candidates = distinct_articles(paid_candidates)
+            paid_candidates = distinct_articles(
+                row for row in paid_candidates if blog_relevance(row["keyword"], row.get("summary") or "")
+            )
             if len(paid_candidates) < len(latest_search["rows"]):
-                latest_search = {**latest_search, "notice": f"같은 소식의 기사를 모아 Perplexity 소재 {len(paid_candidates)}개를 표시합니다."}
+                latest_search = {**latest_search, "notice": f"주제와 중복 여부를 확인해 Perplexity 소재 {len(paid_candidates)}개를 표시합니다."}
             search_trial = {"rows": paid_candidates, "baseline": _free_article_baseline(report)}
         trends = [*trends, *paid_candidates]
     daily_rows = _daily_news_summary_rows(report)
@@ -2455,7 +2534,19 @@ def _page(
     accepted_insights = sorted(accepted_insights, key=lambda row: row.created_at, reverse=True)[:20]
     cards = []
     candidate_options = []
-    for index, item in enumerate(trends):
+    indexed_trends = list(enumerate(trends))
+    if free_mode:
+        # Keep the stored index for /generate even when the picker order changes.
+        indexed_trends = [
+            (index, item) for index, item in indexed_trends
+            if item.get("origin") in {"tak-scout", "perplexity-search"}
+            and blog_relevance(str(item.get("keyword") or ""), str(item.get("summary") or ""))
+        ]
+        indexed_trends.sort(key=lambda pair: (
+            pair[1].get("origin") == "perplexity-search",
+            blog_relevance(pair[1]["keyword"], pair[1].get("summary") or ""),
+        ), reverse=True)
+    for index, item in indexed_trends:
         scout_age_warning = _scout_age_warning(item)
         scout_age_html = (
             f'<p class="warning">{escape(scout_age_warning)}</p>'
@@ -2519,7 +2610,10 @@ def _page(
     for preview_index in preview_order:
         preview = previews[preview_index]
         blog = preview.get("blog") or {}
-        blog_title = str(blog.get("title") or preview.get("keyword") or "").strip()
+        blog_title, copy_body = _clean_blog(str(blog.get("body", "")), str(blog.get("title") or ""))
+        if preview.get("content_model") == "perplexity-free-paste":
+            copy_body = _without_pasted_source(copy_body)
+        blog_title = blog_title or str(preview.get("keyword") or "").strip()
         shorts = preview.get("shorts") or []
         threads = preview.get("threads") or []
         facebook_post = preview.get("facebook") or (threads[0] if threads else {})
@@ -2686,7 +2780,7 @@ def _page(
             review_details = '<details><summary>원문 검토·원고 수정</summary>' + review_details + '</details>'
         copy_id = f"blog-{len(preview_cards)}"
         author_url = _safe_http_url(preview.get("author_blog_url")) or saved_blog_url or SHORTS_BLOG_URL
-        body_preview = _blog_copy_preview(str(blog.get("body", "")), copy_id, author_url)
+        body_preview = _blog_copy_preview(copy_body, copy_id, author_url)
         if free_mode:
             body_preview = '<details><summary>본문 미리보기</summary>' + body_preview + '</details>'
         source_links = " ".join(f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener">원문 확인</a>'
@@ -2701,8 +2795,8 @@ def _page(
   {sources_html if free_mode else ''}
   {'' if free_mode else review_details}
   <div class="blog-copy-actions">
-    <button type="button" class="secondary copy" data-copy="blog-title-{len(preview_cards)}">제목 복사</button>
-    <button type="button" class="copy blog-body-copy" data-copy="blog-{len(preview_cards)}">블로그 원고 복사</button>
+    <button type="button" class="secondary copy" data-copy="blog-title-{len(preview_cards)}">제목만 복사</button>
+    <button type="button" class="copy blog-body-copy" data-copy="blog-{len(preview_cards)}">본문만 복사(해시태그 포함)</button>
   </div>
   {_blog_copy_choice(copy_id)}
   <p class="blog-title-text"><b>제목</b> <span id="blog-title-{len(preview_cards)}">{escape(blog_title)}</span></p>
@@ -2760,6 +2854,7 @@ def _page(
         + '건</h2>' + ''.join(legacy_approval_cards) + '</section>'
     ) if legacy_approval_cards else ''
     generated = _scout_update_label(report.get("researched_at"))
+    free_count = sum(item.get("origin") == "tak-scout" for _, item in indexed_trends)
     candidate_picker = (
         '<label class="step-picker" hidden>블로그 소재 선택<select id="candidate-picker">'
         + ''.join(candidate_options) + '</select></label>'
@@ -2897,6 +2992,14 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {f'<p id="free-import-error" class="error" role="alert" tabindex="-1">{escape(error)}</p>' if error and import_values else ''}
 <div class="paste-label"><label for="blog-paste">Perplexity 답변 전체</label><button type="button" id="paste-answer" hidden>붙여넣기</button></div>
 <textarea id="blog-paste" name="combined_body" maxlength="16000" rows="6" placeholder="복사한 답변을 여기에 붙여넣으세요.">{import_combined}</textarea>
+<div id="paste-copy" hidden>
+<div class="blog-copy-actions">
+<button type="button" class="secondary copy" data-copy="paste-title">제목만 복사</button>
+<button type="button" class="copy blog-body-copy" data-copy="paste-body">본문만 복사(해시태그 포함)</button>
+</div>
+<p class="blog-title-text" id="paste-title"></p>
+<details><summary>정리된 본문 확인</summary><pre id="paste-body"></pre></details>
+</div>
 <button type="submit">원고 저장</button>
 {import_settings}
 <details><summary>내 블로그 주소 설정 (선택)</summary>{blog_url_field}</details>
@@ -2911,7 +3014,8 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {f'<p class="meta">{escape(latest_search["notice"])}</p>' if free_mode and latest_search.get("notice") else ''}
 {_scout_comparison(search_trial) if free_mode and search_trial else ''}
 {candidate_picker}
-<div class="grid">{''.join(cards) if not free_mode or candidate_options else '<p>무료 소재 찾기를 누르면 최근 기사 후보가 나옵니다.</p>'}</div>
+{f'<p class="meta">{_FEW_BLOG_MATERIALS}</p>' if free_mode and free_count < 3 else ''}
+<div class="grid">{''.join(cards) if not free_mode or candidate_options else ''}</div>
 <details><summary>소재 가져오기·쇼츠 옵션</summary>
 <form method="post" action="/scout/import"><button type="submit">저장된 후보 불러오기</button></form>
 <label>다른 곳에서 받은 탁스카우트 JSON <input id="scout-pack" type="file" accept=".json,application/json"></label>
@@ -2926,7 +3030,7 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:8px;
 {advanced_tools_html}
 {f'<details class="toolbar"><summary>승인 기록</summary>{legacy_approval_html}</details>' if legacy_approval_html else ''}
 <div class="stage-two"><p><a href="/queue/diagnostics">게시 대기열 상태 진단</a> · 저장된 승인 정보와 게시 이력을 읽기 전용으로 확인합니다.</p>\n{queue_dashboard(queue_snapshot or {"items": [], "history": []}, publishing_enabled=os.getenv("TAK_AUTO_PUBLISHING_ENABLED", "").strip().lower() == "true", pending_approvals=len(previews))}</div>
-{("</section>" + dashboard_panel + "</div>") if dashboard_panel else ""}<footer>{POLICY_LINKS}</footer></main>{dashboard_script}<script nonce="{script_nonce}">
+{("</section>" + dashboard_panel + "</div>") if dashboard_panel else ""}<footer><p class="meta">권장 운영: 하루 1~2편 고품질 발행 + 대표 썸네일 1장 첨부 (대량 발행·무관 주제 지양)</p>{POLICY_LINKS}</footer></main>{dashboard_script}<script nonce="{script_nonce}">
 const blogSteps = document.body.classList.contains("free-mode") ? [...document.querySelectorAll("[data-blog-step]")] : [];
 const stepLinks = document.querySelectorAll("[data-step-link]");
 const draftPicker = document.getElementById("draft-picker");
@@ -3023,6 +3127,7 @@ if (navigator.clipboard?.readText) {{
         const text = await navigator.clipboard.readText();
         if (text.trim() && text.length <= answer.maxLength && !answer.value.trim()) {{
           answer.value = text;
+          refreshPasteCopy();
           importStatus.textContent = "답변을 붙여넣었습니다.";
           answer.focus();
           return;
@@ -3041,8 +3146,7 @@ function updateFreePrompt(button) {{
   if (!prompt) return;
   let value = prompt.dataset.basePrompt || prompt.textContent;
   prompt.dataset.basePrompt = value;
-  value = value.replace("블로그 링크: [내 블로그 주소]" + String.fromCharCode(10), "");
-  if (shortsChoice.checked) value += String.fromCharCode(10) + "## 60초 쇼츠 대본" + String.fromCharCode(10) + "6개 장면마다 시간, 화면, 자막, 내레이션을 적어 주세요.";
+  if (shortsChoice.checked) value += "\\n\\n" + {json.dumps(_SHORTS_REQUEST, ensure_ascii=False)};
   prompt.textContent = value;
   return value;
 }}
@@ -3051,6 +3155,40 @@ function updateFreePrompts() {{
 }}
 shortsChoice.addEventListener("change", updateFreePrompts);
 updateFreePrompts();
+const pasteCopy = document.getElementById("paste-copy");
+let pasteTimer;
+let pasteVersion = 0;
+function refreshPasteCopy() {{
+  const version = ++pasteVersion;
+  clearTimeout(pasteTimer);
+  pasteCopy.hidden = true;
+  if (!answer.value.trim() && !importForm.elements.namedItem("blog_body").value.trim()) return;
+  pasteTimer = setTimeout(async () => {{
+    const form = new URLSearchParams(new FormData(importForm));
+    form.set("copy_preview", "yes");
+    try {{
+      const response = await fetch(importForm.action, {{method: "POST", body: form}});
+      const result = await response.json();
+      if (version !== pasteVersion) return;
+      if (!response.ok) {{
+        importStatus.textContent = result.error;
+        return;
+      }}
+      document.getElementById("paste-title").textContent = result.title;
+      document.getElementById("paste-body").textContent = result.body;
+      pasteCopy.querySelectorAll("button.copy").forEach(button => {{
+        button.classList.remove("done");
+        button.textContent = button.dataset.copy === "paste-title" ? "제목만 복사" : "본문만 복사(해시태그 포함)";
+      }});
+      pasteCopy.hidden = !result.title || !result.body;
+      importStatus.textContent = "";
+    }} catch (_) {{
+      if (version === pasteVersion) importStatus.textContent = "미리보기를 불러오지 못했습니다. 원고 저장 후 복사해 주세요.";
+    }}
+  }}, 250);
+}}
+importForm.addEventListener("input", refreshPasteCopy);
+if (answer.value.trim()) refreshPasteCopy();
 importForm.addEventListener("submit", (event) => {{
   const combined = importForm.elements.namedItem("combined_body").value.trim();
   const separate = importForm.elements.namedItem("blog_body").value.trim() || importForm.elements.namedItem("shorts_body").value.trim();
@@ -3098,6 +3236,7 @@ document.addEventListener("click", async (event) => {{
   const openPerplexity = action.classList.contains("open-perplexity");
   const status = actions.querySelector(".prompt-status");
   importForm.elements.namedItem("candidate_title").value = title;
+  refreshPasteCopy();
   const sourceSettings = document.getElementById("free-import-source");
   if (sourceSettings) {{
     importForm.elements.namedItem("title").value = "";
@@ -3155,7 +3294,7 @@ document.addEventListener("change", (event) => {{
   const button = option.closest(".preview, .draft").querySelector('button[data-copy="' + option.dataset.blogLinkChoice + '"]');
   if (button) {{
     button.classList.remove("done");
-    button.textContent = button.classList.contains("blog-body-copy") ? "블로그 원고 복사" : "승인 당시 원고 복사";
+    button.textContent = button.classList.contains("blog-body-copy") ? "본문만 복사(해시태그 포함)" : "승인 당시 원고 복사";
   }}
 }});
 document.addEventListener("click", async (event) => {{
@@ -4735,7 +4874,10 @@ def create_handler():
                         if blog_body or shorts_body:
                             raise ValueError("전체 답변과 개별 원고 중 한 방식만 입력하세요.")
                         blog_body, shorts_body = _split_pasted_draft(combined_body, include_shorts=include_shorts)
-                    title = title or _title_from_pasted_blog(blog_body) or candidate_title
+                    title, blog_body = _clean_blog(blog_body, title)
+                    if blog_body == "부적합 소재":
+                        raise ValueError("부적합 소재입니다. 경매·부동산·대출 관련 소재를 선택하세요.")
+                    title = title or _plain_blog_text(candidate_title)
                     source = _safe_http_url(source_input) if source_input else _official_source_url_from_answer(combined_body or blog_body)
                     if not title or len(title) > 200:
                         raise ValueError("답변에서 원고 제목을 읽지 못했습니다. Perplexity 답변에 제목을 포함하거나 1단계에서 소재를 선택하세요.")
@@ -4746,14 +4888,18 @@ def create_handler():
                         if not _free_mode():
                             raise ValueError("답변에서 원문 주소를 읽지 못했습니다. Perplexity에 '확인한 공식 원문 URL'을 포함해 달라고 한 뒤 답변 전체를 붙여넣으세요.")
                         source = None
-                    if _free_mode():
-                        blog_body = _without_pasted_source(blog_body)
+                    blog_body = _without_pasted_source(blog_body)
                     blog_url_input = form.get("blog_url", [""])[0].strip()
                     if not blog_url_input:
                         blog_url_input = _saved_blog_url(previews)
                     blog_url = _safe_http_url(blog_url_input) if blog_url_input else ""
                     if blog_url_input and (not blog_url or not blog_url.startswith("https://")):
                         raise ValueError("내 블로그 주소는 HTTPS 링크로 입력하세요.")
+                    if form.get("copy_preview") == ["yes"]:
+                        body = _append_blog_footer(blog_body, "", title) if blog_body else ""
+                        self._respond(json.dumps({"title": title, "body": body}, ensure_ascii=False),
+                                      content_type="application/json; charset=utf-8")
+                        return
                     if not 300 <= len(blog_body) <= 8000:
                         raise ValueError("블로그 원고는 300~8000자로 입력하세요.")
                     if shorts_body and not 50 <= len(shorts_body) <= 8000:
@@ -4830,6 +4976,9 @@ def create_handler():
                     if not supplied_hash.isascii() or not hmac.compare_digest(supplied_hash, expected_hash):
                         raise ValueError("원고가 바뀌었습니다. 새로고침 후 다시 수정하세요.")
                     revised = form.get("body", [""])[0].strip()
+                    if target == "blog.body":
+                        _, revised = _clean_blog(revised, str(preview.get("blog", {}).get("title") or ""))
+                        revised = _without_pasted_source(revised)
                     if not revised or len(revised) > 8000:
                         raise ValueError("수정 원고는 1~8000자여야 합니다.")
                     if revised == current:
@@ -4999,6 +5148,10 @@ def create_handler():
             except Exception as error:
                 # Never print request credentials or full exception payloads into the page.
                 message = str(error) if isinstance(error, (ValueError, RuntimeError)) else type(error).__name__
+                if self.path == "/perplexity/import" and form.get("copy_preview") == ["yes"]:
+                    self._respond(json.dumps({"error": message}, ensure_ascii=False), 400,
+                                  "application/json; charset=utf-8")
+                    return
                 retained = form if self.path == "/perplexity/import" and isinstance(error, ValueError) else None
                 self._respond(_page(report, previews, message, queue.snapshot(), import_values=retained), 400)
 

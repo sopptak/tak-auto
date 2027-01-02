@@ -6,18 +6,19 @@ import json
 import re
 from urllib.parse import parse_qsl, urlsplit
 
+from tak_scout.blog_material import blog_relevance
 
 MATERIAL_QUERIES = (
     "최근 한국 아파트 가격 실거래 청약 공급 새 발표 수치 기사",
     "최근 한국 법원 경매 낙찰가율 상가 공실 임대료 시장 데이터 보도",
     "최근 한국 주택담보대출 전세 보증 대출 요건 변경 보도자료",
-    "최근 한국 물가 기준금리 환율 가계 금융 새 발표 수치 뉴스 기사",
-    "최근 한국 소비자 지원 제도 세금 공과금 변경 시행일 보도",
+    "최근 한국은행 기준금리 코픽스 주택담보대출 금리 변동 수치 뉴스 기사",
+    "최근 한국 주택 취득세 양도세 종부세 공시가격 변경 시행일 보도",
     "최근 한국 부동산 경매 거래 신고 신규 지표 지역별 변화 기사",
-    "최근 한국 대출 예금 연금 재테크 제도 바뀌는 신청 조건 기사",
-    "최근 한국 기업 반도체 AI 투자 수주 실적 공시 금액 기사",
-    "최근 한국 고용 임금 수출 지표 새 발표 전월 대비 기사",
-    "최근 한국 생활비 전기요금 교통비 지원금 개편 시행일 기사",
+    "최근 한국 경락잔금대출 DSR 정책모기지 신청 조건 기사",
+    "최근 한국 재개발 재건축 분양 청약 일정 국토부 보도",
+    "최근 한국 아파트 빌라 단독주택 실거래 가격 통계 전월 대비 기사",
+    "최근 한국 전세 월세 보증금 임대차 시장 통계 기사",
 )
 NON_ARTICLE_HOSTS = {
     "news.google.com", "news.ycombinator.com", "search.naver.com", "nid.naver.com",
@@ -144,6 +145,8 @@ def find_material(key: str, today: date, safe_url, *, batch: int, baseline=()) -
             continue
         title, snippet = " ".join(title.split())[:200], " ".join(snippet.split())[:360]
         if not re.search(r"[가-힣]", title) or INDEX_TITLE.search(title) or len(snippet) < 20:
+            continue
+        if not blog_relevance(title, snippet):
             continue
         try:
             published = date.fromisoformat(row.get("date"))

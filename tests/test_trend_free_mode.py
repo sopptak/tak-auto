@@ -82,24 +82,43 @@ class FreeModeTests(unittest.TestCase):
             with self.subTest(host=host):
                 self.assertFalse(app._loopback_request_host(host))
 
-    def test_scout_selection_keeps_topic_diversity(self):
+    def test_scout_selection_filters_before_limiting_and_ranks_relevance(self):
         from datetime import datetime, timezone
         from tak_scout.models import ScoutCandidate
         now = datetime.now(timezone.utc).isoformat()
-        finance = [ScoutCandidate(f"finance-{i}", f"금융 변화 발표 {i}", "금융 소식 요약", f"https://example.com/f/{i}", now, "금융 피드", "finance") for i in range(12)]
-        tech = ScoutCandidate("tech-1", "새 기술 소식", "기술 소식 요약", "https://example.com/t/1", now, "기술 피드", "tech")
-        selected = app._select_diverse_scout_candidates(finance + [tech])
-        self.assertEqual(len(selected), 10)
-        self.assertIn(tech, selected)
+        def item(title):
+            return ScoutCandidate(title, title, "기사 내용", "https://example.com/" + title, now, "피드", "general")
+        excluded = [item(title) for title in ("드라마 아파트", "성형 대출", "Pixel 가격", "영국 에너지 요금", "스포츠 경매")]
+        valid = [item("한국은행 발표"), item("법원 경매 낙찰가율"), item("주택담보대출 금리")]
+        selected = app._select_diverse_scout_candidates(excluded + valid, limit=2)
+        self.assertCountEqual(selected, valid[1:])
 
     def test_scout_category_leader_prefers_publisher_link(self):
         from datetime import datetime, timezone
         from tak_scout.models import ScoutCandidate
         now = datetime.now(timezone.utc).isoformat()
-        relay = ScoutCandidate("relay", "충격 발표 최초 공개", "변화와 영향", "https://news.google.com/rss/articles/1", now, "Google News", "tech")
-        publisher = ScoutCandidate("publisher", "기술 소식", "새로운 기술", "https://www.bbc.com/news/technology-1", now, "BBC Technology", "tech")
+        relay = ScoutCandidate("relay", "주택 금리 발표 최초 공개", "변화와 영향", "https://news.google.com/rss/articles/1", now, "Google News", "tech")
+        publisher = ScoutCandidate("publisher", "주택 금리 소식", "금리 변동", "https://www.bbc.com/news/technology-1", now, "BBC Technology", "tech")
         selected = app._select_diverse_scout_candidates([relay, publisher], limit=1)
         self.assertEqual(selected, [publisher])
+
+    def test_picker_prioritizes_perplexity_and_filters_cached_news(self):
+        def row(title, origin="tak-scout"):
+            return {"keyword": title, "summary": "이 기사에 대한 설명입니다.", "origin": origin,
+                    "source_urls": ["https://example.com/article/" + str(len(title))]}
+        rows = [row("한국은행 발표"), row("드라마 아파트"), row("강제경매 낙찰"), row("Pixel 가격")]
+        report = {"trends": rows, "perplexity_material_latest": {
+            "rows": [row("코픽스 발표", "perplexity-search")]}}
+        with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true"}):
+            page = str(app._page(report, [], queue_snapshot={"items": []}))
+        picker = page.split('id="candidate-picker">')[1].split("</select>")[0]
+        self.assertLess(picker.index("코픽스 발표"), picker.index("강제경매 낙찰"))
+        self.assertLess(picker.index("강제경매 낙찰"), picker.index("한국은행 발표"))
+        self.assertIn('value="2" data-search-sample="false"', picker)
+        self.assertNotIn("드라마 아파트", page)
+        self.assertNotIn("Pixel 가격", page)
+        self.assertIn("조건에 맞는 무료 소재가 적습니다.", page)
+        self.assertIn("권장 운영: 하루 1~2편 고품질 발행", page)
 
     def test_google_news_relay_is_marked_as_unverified_original(self):
         from types import SimpleNamespace
@@ -116,12 +135,18 @@ class FreeModeTests(unittest.TestCase):
         prompt = app._free_perplexity_prompt(item)
         self.assertIn("https://example.com/news", prompt)
         self.assertIn("공식 원문을 확인할 수 없으면", prompt)
-        self.assertIn("## 블로그 원고", prompt)
+        self.assertIn("[제목]", prompt)
+        self.assertIn("[본문]", prompt)
+        self.assertIn("부적합 소재", prompt)
+        self.assertIn("경락잔금대출 문자상담 010-4120-6391", prompt)
+        self.assertIn("1,100~1,500자", prompt)
+        self.assertNotIn("**", prompt)
+        self.assertNotIn("##", prompt)
         self.assertIn("원문 URL은 원고에 넣지 마세요", prompt)
         self.assertNotIn("## 60초 쇼츠 대본", prompt)
         optional_shorts = app._free_perplexity_prompt(item, include_shorts=True, blog_url="https://blog.example/me")
-        self.assertIn("## 60초 쇼츠 대본", optional_shorts)
-        self.assertIn("https://blog.example/me", optional_shorts)
+        self.assertIn("[60초 쇼츠 대본]", optional_shorts)
+        self.assertNotIn("https://blog.example/me", optional_shorts)
         self.assertIn("해시태그", optional_shorts)
         self.assertEqual(app._free_perplexity_prompt({**item, "source_urls": ["javascript:alert(1)"]}), "")
 
@@ -157,9 +182,9 @@ class FreeModeTests(unittest.TestCase):
         }
         with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true"}):
             page = str(app._page({}, [preview], queue_snapshot={"items": []}))
-        self.assertIn('data-copy="blog-title-0">제목 복사', page)
+        self.assertIn('data-copy="blog-title-0">제목만 복사', page)
         self.assertIn('id="blog-title-0">게시할 &lt;제목&gt;</span>', page)
-        self.assertIn('data-copy="blog-0">블로그 원고 복사', page)
+        self.assertIn('data-copy="blog-0">본문만 복사(해시태그 포함)', page)
         self.assertIn('id="blog-0">게시할 본문<span data-blog-link hidden>', page)
         self.assertIn('data-blog-link-choice="blog-0"> 내 블로그 주소 포함', page)
         self.assertNotIn('checked', page.split('class="blog-link-choice"', 1)[1].split('</label>', 1)[0])
@@ -173,7 +198,7 @@ class FreeModeTests(unittest.TestCase):
 
     def test_daily_news_brief_keeps_sources_and_marks_unverified(self):
         leads = [{
-            "origin": "tak-scout", "keyword": f"기사 {index}",
+            "origin": "tak-scout", "keyword": f"경매 기사 {index}",
             "summary": "공개 피드에서 수집한 요약 후보입니다.",
             "source_urls": [f"https://publisher.example/{index}"],
             "published_at": "2026-12-08T00:00:00Z",
@@ -197,7 +222,7 @@ class FreeModeTests(unittest.TestCase):
     def test_daily_brief_requires_reviewed_direct_sources_and_five_fresh_items(self):
         from datetime import datetime, timedelta
         today = datetime.now(app.KST).date().isoformat()
-        leads = [{"origin": "tak-scout", "keyword": f"뉴스 기사 제목 {i}",
+        leads = [{"origin": "tak-scout", "keyword": f"경매 기사 제목 {i}",
                   "summary": "피드에서 가져온 검토 전 요약 문장입니다.",
                   "source_urls": [f"https://news.google.com/rss/articles/{i}"],
                   "published_at": today + "T08:00:00+09:00"} for i in range(6)]
@@ -250,7 +275,7 @@ class FreeModeTests(unittest.TestCase):
             root = Path(directory)
             with patch.multiple(app, DATA_DIR=root, TREND_PATH=root / "trends.json",
                                 PREVIEW_PATH=root / "previews.json", QUEUE_PATH=root / "queue.json"):
-                leads = [{"origin": "tak-scout", "keyword": f"테스트 뉴스 기사 {i}",
+                leads = [{"origin": "tak-scout", "keyword": f"테스트 경매 기사 {i}",
                           "summary": "검토 전 공개 피드에서 가져온 충분한 길이의 요약입니다.",
                           "source_urls": [f"https://news.google.com/rss/articles/{i}"],
                           "published_at": datetime.now(timezone.utc).isoformat()} for i in range(6)]
@@ -324,13 +349,29 @@ class FreeModeTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 app._split_pasted_draft(invalid)
 
+    def test_plain_text_paste_keeps_ten_tags_and_separates_shorts(self):
+        tags = "#경매 #아파트 #전세 #공매 #경락 #대출 #금리 #코픽스 #DSR #주담대"
+        raw = ("**[제목]** __아파트 경매__\r\n[본문]\r\n### 01. 확인\n"
+               "- **낙찰가**\n\n\n\n__다음 문단__\n" + tags +
+               "\n[60초 쇼츠 대본]\n- 쇼츠 대사")
+        blog, shorts = app._split_pasted_draft(raw)
+        title, body = app._clean_blog(blog)
+        self.assertEqual(title, "아파트 경매")
+        self.assertEqual(body, "01. 확인\n낙찰가\n\n\n다음 문단\n" + tags)
+        self.assertEqual(shorts, "- 쇼츠 대사")
+        self.assertEqual(app._append_blog_footer(body, "", title).splitlines()[-1], tags)
+        self.assertEqual(app._clean_blog("제목: **주담대**\n본문"), ("주담대", "본문"))
+        self.assertEqual(app._clean_blog("[제목]\n주담대\n[본문]\n내용"), ("주담대", "내용"))
+        with self.assertRaisesRegex(ValueError, "부적합 소재"):
+            app._split_pasted_draft("부적합 소재", include_shorts=False)
+
     def test_optional_blog_link_preserves_tags_and_article_urls(self):
         body = "원문 https://news.example/article\n\n내 블로그: https://blog.example/me\n\n해시태그: #뉴스"
         preview = app._blog_copy_preview(body, "blog-0")
         self.assertEqual(preview, '<pre id="blog-0">원문 https://news.example/article'
                          '<span data-blog-link hidden>\n\n내 블로그: https://blog.example/me</span>'
                          '\n\n해시태그: #뉴스</pre>')
-        self.assertEqual(app._append_blog_footer("본문", "", "주제"), "본문\n\n해시태그: #주제")
+        self.assertEqual(app._append_blog_footer("본문", "", "주제"), "본문\n\n#주제")
 
     def test_official_source_extraction_and_blog_footer(self):
         answer = "## 블로그 원고\n본문\n확인한 공식 원문 URL: https://publisher.example/story\n발표 날짜: 2026-11-30"
@@ -341,12 +382,12 @@ class FreeModeTests(unittest.TestCase):
         self.assertIsNone(app._official_source_url_from_answer("공식 원문 URL: https://news.google.com/story"))
         blog = app._append_blog_footer("본문", "https://blog.example/me", "새 기술 발표 소식")
         self.assertIn("내 블로그: https://blog.example/me", blog)
-        self.assertIn("해시태그:", blog)
+        self.assertNotIn("해시태그:", blog)
         self.assertGreaterEqual(blog.count("#"), 3)
-        self.assertLess(blog.rfind("내 블로그:"), blog.rfind("해시태그:"))
+        self.assertLess(blog.rfind("내 블로그:"), blog.rfind("#기술"))
         self.assertTrue(blog.endswith("#기술 #발표 #소식"))
         cleaned = app._append_blog_footer("본문\n**블로그 링크:** https://wrong.example\n**해시태그:** #새소식 #새소식", "https://blog.example/me", "주제")
-        self.assertEqual(cleaned, "본문\n\n내 블로그: https://blog.example/me\n\n해시태그: #새소식 #주제")
+        self.assertEqual(cleaned, "본문\n\n내 블로그: https://blog.example/me\n\n#새소식")
 
     def test_free_mode_blocks_paid_provider_even_with_key(self):
         with patch.dict("os.environ", {"TAK_AUTO_FREE_MODE": "true", "TAK_SCOUT_PERPLEXITY_API_KEY": "unused"}), patch.object(app.PerplexityResearchProvider, "from_environment") as provider:
@@ -359,15 +400,15 @@ class FreeModeTests(unittest.TestCase):
         from tak_scout.models import ScoutCandidate
         now = datetime(2026, 11, 26, tzinfo=timezone.utc)
         def candidate(name, age):
-            return ScoutCandidate(name, name, "충분한 길이의 출처 요약입니다.", f"https://example.com/{name}",
+            return ScoutCandidate(name, name, "충분한 길이의 경매 출처 요약입니다.", f"https://example.com/{name}",
                                   (now - age).isoformat(), "검증 피드", "general")
         previous = {"trends": [{"keyword": "기존 후보", "origin": "manual"}]}
-        with patch.object(app, "load_sources", return_value=[{"url": "https://example.com/rss"}]), \
+        with patch.object(app, "blog_feeds", return_value=[{"url": "https://example.com/rss"}]), \
                 patch.object(app, "collect_all", return_value=([candidate("today", timedelta(days=1)),
                     candidate("old", timedelta(days=8))], [])):
             report = app._refresh_scout_trends(previous, now=now)
         self.assertEqual([row["keyword"] for row in report["trends"]], ["today", "기존 후보"])
-        with patch.object(app, "load_sources", return_value=[]), \
+        with patch.object(app, "blog_feeds", return_value=[]), \
                 patch.object(app, "collect_all", return_value=([candidate("old", timedelta(days=8))], [])):
             with self.assertRaisesRegex(ValueError, "최근 7일"):
                 app._refresh_scout_trends(previous, now=now)
@@ -378,8 +419,8 @@ class FreeModeTests(unittest.TestCase):
         from tak_scout.models import ScoutCandidate
         now = datetime.now(timezone.utc)
         empty = ScoutCandidate("empty", "충격 발표", "", "https://example.com/empty", now.isoformat(), "빈 피드", "tech")
-        usable = ScoutCandidate("usable", "기술 기사", "원문을 설명하는 충분한 길이의 요약입니다.", "https://example.com/usable", now.isoformat(), "기술 피드", "tech")
-        with patch.object(app, "load_sources", return_value=[]), patch.object(app, "collect_all", return_value=([empty, usable], [])):
+        usable = ScoutCandidate("usable", "기술 기사", "원문을 설명하는 충분한 길이의 경매 요약입니다.", "https://example.com/usable", now.isoformat(), "기술 피드", "tech")
+        with patch.object(app, "blog_feeds", return_value=[]), patch.object(app, "collect_all", return_value=([empty, usable], [])):
             report = app._refresh_scout_trends({}, now=now)
         self.assertEqual([row["keyword"] for row in report["trends"]], ["기술 기사"])
 
@@ -443,7 +484,7 @@ class FreeModeTests(unittest.TestCase):
                 try:
                     candidates = [{
                         "title": "공통 제목" if index < 2 else f"주제 {index}",
-                        "summary": f"출처 {index}에서 확인한 충분한 길이의 원본 요약입니다.",
+                        "summary": f"출처 {index}에서 확인한 충분한 길이의 경매 원본 요약입니다.",
                         "source_url": f"https://example.com/article/{index}",
                         "source_name": "검증 피드",
                         "published_at": datetime.now(timezone.utc).isoformat(),
@@ -505,12 +546,12 @@ class FreeModeTests(unittest.TestCase):
                     self.assertEqual(error.exception.code, 400)
                     error.exception.close()
                     from tak_scout.models import ScoutCandidate
-                    fresh = ScoutCandidate("scout-fresh", "오늘 수집한 주제", "오늘 확인할 수 있는 원본 요약입니다.", "https://example.com/fresh", datetime.now(timezone.utc).isoformat(), "검증 피드", "general")
+                    fresh = ScoutCandidate("scout-fresh", "오늘 수집한 주제", "오늘 확인할 수 있는 경매 원본 요약입니다.", "https://example.com/fresh", datetime.now(timezone.utc).isoformat(), "검증 피드", "general")
                     with patch.object(app, "collect_all", return_value=([fresh], [])):
                         post("/scout/refresh", {})
                         with patch.dict("os.environ", {"TAK_SCOUT_PERPLEXITY_API_KEY": "test-only"}), \
                                 patch("tak_scout.perplexity_material_search.search_once", return_value=[{
-                                    "title": "유료 검색 결과 제목", "snippet": "유료 검색 결과에 나온 짧은 기사 요약입니다.",
+                                    "title": "유료 검색 결과 제목", "snippet": "유료 검색 결과에 나온 대출 기사 요약입니다.",
                                     "url": "https://publisher.example/paid", "date": datetime.now(app.KST).date().isoformat(),
                                 }, {
                                     "title": "로그인 경유 결과", "snippet": "본문으로 바로 연결되지 않는 링크 결과입니다.",
@@ -535,10 +576,10 @@ class FreeModeTests(unittest.TestCase):
                     self.assertIn("오늘 수집한 주제", app._read_json(app.TREND_PATH, {})["trends"][0]["keyword"])
                     self.assertEqual(app._read_json(app.TREND_PATH, {})["trends"][0]["category"], "종합")
                     scout_pack = {"generated_at": "2026-11-26T00:00:00Z", "candidates": [
-                        {"title": "탁스카우트 검증 주제", "summary": "수집 피드에 포함된 원본 요약입니다.",
+                        {"title": "탁스카우트 검증 주제", "summary": "수집 피드에 포함된 경매 원본 요약입니다.",
                          "source_url": "https://example.com/scout", "source_name": "검증 피드", "category": "tech",
                          "published_at": datetime.now(timezone.utc).isoformat()},
-                        {"title": "지난 주 소식", "summary": "날짜 확인을 요구할 충분한 길이의 원본 요약입니다.",
+                        {"title": "지난 주 소식", "summary": "날짜 확인을 요구할 충분한 길이의 경매 원본 요약입니다.",
                          "source_url": "https://example.com/old", "source_name": "검증 피드",
                          "published_at": (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()},
                         {"title": "잘못된 주소", "summary": "선택지에 나타나지 않아야 하는 후보입니다.",
@@ -575,7 +616,7 @@ class FreeModeTests(unittest.TestCase):
                     with urlopen(upload, timeout=5) as reply:
                         self.assertEqual(json.load(reply), {"ok": True})
                     html = post("/generate", {"index": "0"})
-                    self.assertIn("블로그 원고 복사", html)
+                    self.assertIn("본문만 복사(해시태그 포함)", html)
                     self.assertIn("쇼츠 대본 복사", html)
                     scout_draft = app._read_json(app.PREVIEW_PATH, [])[0]
                     self.assertEqual(scout_draft["source_urls"], ["https://example.com/scout"])
@@ -611,16 +652,22 @@ class FreeModeTests(unittest.TestCase):
                     provider.assert_not_called()
                     self.assertFalse(app._health_payload()["publishing_enabled"])
                     pasted_blog = "# 실제 원문을 대조한 블로그 원고\n\n" + ("공식 자료에서 확인한 내용을 정리합니다. " * 20)
+                    before = app._read_json(app.PREVIEW_PATH, [])
+                    tags = "#경매 #아파트 #전세 #공매 #경락 #대출 #금리 #코픽스"
+                    answer = "[제목] **법원경매**\n[본문]\n### 01. 확인\n- 낙찰가 https://example.com/a\n" + tags
+                    result = json.loads(post("/perplexity/import", {"combined_body": answer, "copy_preview": "yes"}))
+                    self.assertEqual(result, {"title": "법원경매", "body": "01. 확인\n낙찰가\n\n" + tags})
+                    self.assertEqual(app._read_json(app.PREVIEW_PATH, []), before)
                     pasted_shorts = "0~10초 | 화면: 공식 발표문 | 자막: 오늘의 발표 | 내레이션: 공식 발표 내용을 확인합니다."
                     html = post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official",
                                                      "blog_body": pasted_blog, "shorts_body": pasted_shorts})
                     pasted = app._read_json(app.PREVIEW_PATH, [])[0]
-                    self.assertTrue(pasted["blog"]["body"].startswith(pasted_blog.strip()))
-                    self.assertIn("해시태그:", pasted["blog"]["body"])
+                    self.assertTrue(pasted["blog"]["body"].startswith("공식 자료에서 확인한 내용을 정리합니다."))
+                    self.assertIn("#", pasted["blog"]["body"])
                     self.assertEqual(pasted["shorts"][0]["body"], pasted_shorts)
                     self.assertEqual(pasted["content_model"], "perplexity-free-paste")
                     self.assertEqual(pasted["status"], "preview_only_not_approved")
-                    self.assertIn("블로그 원고 복사", html)
+                    self.assertIn("본문만 복사(해시태그 포함)", html)
                     self.assertIn('name="_tak_csrf"', html)
                     opaque_form = {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official",
                                    "blog_body": pasted_blog, "shorts_body": pasted_shorts,
@@ -681,8 +728,8 @@ class FreeModeTests(unittest.TestCase):
                     post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official", "include_shorts": "yes",
                                                 "combined_body": combined})
                     combined_draft = app._read_json(app.PREVIEW_PATH, [])[0]
-                    self.assertTrue(combined_draft["blog"]["body"].startswith(pasted_blog.strip()))
-                    self.assertIn("해시태그:", combined_draft["blog"]["body"])
+                    self.assertTrue(combined_draft["blog"]["body"].startswith("공식 자료에서 확인한 내용을 정리합니다."))
+                    self.assertIn("#", combined_draft["blog"]["body"])
                     self.assertEqual(combined_draft["shorts"][0]["body"], pasted_shorts)
                     with self.assertRaises(HTTPError) as mixed_input:
                         post("/perplexity/import", {"title": "무료 Perplexity 원고", "source_url": "https://example.com/official", "include_shorts": "yes",
@@ -734,7 +781,7 @@ class FreeModeTests(unittest.TestCase):
                     self.assertNotIn("https://publisher.example/new-story", blog_only["blog"]["body"])
                     self.assertEqual(blog_only["shorts"], [])
                     self.assertIn("내 블로그: https://blog.example/my-page", blog_only["blog"]["body"])
-                    self.assertIn("해시태그:", blog_only["blog"]["body"])
+                    self.assertIn("#", blog_only["blog"]["body"])
                     source_free = "## 블로그 원고\n" + pasted_blog
                     for answer in (
                         source_free,
